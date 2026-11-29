@@ -48,8 +48,8 @@ export default function App() {
 
   const route = nav.route
   const videosDir = meta.videos_dir || ''
-  // Reconstruct the full work_dir for the page from the URL slug. Empty until
-  // config (videos_dir) has loaded, or when no slug is present (active job).
+  // Use a stage-independent path for deep links. The backend resolves the
+  // film's current folder when a screen requests it.
   const workDir = nav.name ? pathOf(nav.name, videosDir) : ''
   // The Publish page is film-scoped (#/publish/<slug>); the slug resolves to the
   // film to publish, or empty to let the page pick the newest finished film.

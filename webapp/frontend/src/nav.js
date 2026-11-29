@@ -113,8 +113,8 @@ export function useHashParams(defaults) {
   return [params, update]
 }
 
-// work_dir ⇄ basename. Every work_dir is a direct child of the videos dir, so
-// the basename identifies it uniquely and round-trips losslessly.
+// Links use the film's unique basename. The server resolves the stage-neutral
+// path even after a render, approval or archive moves the film.
 export const nameOf = (workDir) => (workDir || '').replace(/\/+$/, '').split('/').pop()
 export const pathOf = (name, videosDir) =>
   (name && videosDir ? `${videosDir.replace(/\/+$/, '')}/${name}` : '')

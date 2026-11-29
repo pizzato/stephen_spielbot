@@ -111,6 +111,7 @@ class ApprovalOutlivesItsEntryTests(unittest.TestCase):
         self.output_dir.mkdir()
         for target, attr, value in [
             (app, "OUTPUT_DIR", self.output_dir),
+            (app, "CONFIG_FILE", tmp / "config.yaml"),
             (pq, "PUBLISH_QUEUE_PATH", tmp / "publish_queue.json"),
             (pq, "PUBLISH_CLOCK_PATH", tmp / "publish_clock.json"),
         ]:
@@ -136,13 +137,40 @@ class ApprovalOutlivesItsEntryTests(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def _approve(self):
-        backend.publish_approve(
+        result = backend.publish_approve(
             backend.PublishApproveBody(work_dir=str(self.work_dir), approved=True))
+        self.work_dir = Path(result["work_dir"])
+        self.assertEqual(self.work_dir.parent, self.output_dir / "approved")
 
     def test_approval_is_recorded_on_the_film(self):
         self._approve()
         jc = json.loads((self.work_dir / "job_config.json").read_text())
         self.assertTrue(jc.get("publish_approved"))
+
+    def test_interrupted_approval_recovers_the_film_and_queue_together(self):
+        old = self.work_dir
+        with mock.patch("pipeline.video_library._apply_flags", side_effect=OSError("interrupted")):
+            with self.assertRaisesRegex(OSError, "interrupted"):
+                self._approve()
+        app._prepare_video_library()
+        app._prepare_video_library()
+        new = self.output_dir / "approved" / old.name
+        config = json.loads((new / "job_config.json").read_text())
+        entry = pq.item_by_work_dir(str(new))
+        self.assertTrue(config["publish_approved"])
+        self.assertTrue(entry["approved"])
+        self.assertEqual(entry["approved_at"], config["publish_approved_at"])
+
+    def test_revoking_approval_while_archived_updates_the_existing_folder(self):
+        self._approve()
+        archived = backend.set_film_meta(backend.FilmMetaBody(work_dir=str(self.work_dir), archived=True))
+        new = Path(archived["work_dir"])
+        res = backend.publish_approve(backend.PublishApproveBody(work_dir=str(self.work_dir), approved=False))
+        self.assertEqual(Path(res["work_dir"]), new)
+        self.assertTrue(json.loads((new / "job_config.json").read_text())["archived"])
+        self.assertFalse(pq.item_by_work_dir(str(new))["approved"])
+        restored = backend.set_film_meta(backend.FilmMetaBody(work_dir=str(self.work_dir), archived=False))
+        self.assertEqual(Path(restored["work_dir"]).parent, self.output_dir / "rendering")
 
     def test_a_rebuilt_entry_comes_back_approved(self):
         self._approve()
@@ -158,8 +186,10 @@ class ApprovalOutlivesItsEntryTests(unittest.TestCase):
 
     def test_un_approving_clears_the_record(self):
         self._approve()
-        backend.publish_approve(
+        result = backend.publish_approve(
             backend.PublishApproveBody(work_dir=str(self.work_dir), approved=False))
+        self.work_dir = Path(result["work_dir"])
+        self.assertEqual(self.work_dir.parent, self.output_dir / "rendering")
         jc = json.loads((self.work_dir / "job_config.json").read_text())
         self.assertFalse(jc.get("publish_approved"))
         pq.save_queue([])

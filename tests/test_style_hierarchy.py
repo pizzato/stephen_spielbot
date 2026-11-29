@@ -13,6 +13,7 @@ import json
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 os.environ["HOME"] = tempfile.mkdtemp(prefix="spielbot-test-home-")
@@ -470,9 +471,10 @@ class ChildStyleJobSnapshotTests(TempConfigCase):
         finally:
             store.close()
         with mock.patch.object(app, "_launch_generation_job", return_value={}):
-            backend.start_generation(backend.GenerateBody(
+            started = backend.start_generation(backend.GenerateBody(
                 job_id=job_id, work_dir=str(work_dir), video_title="Child job",
             ))
+        work_dir = Path(started["work_dir"])
         jc = json.loads((work_dir / "job_config.json").read_text())
         self.assertEqual(jc["style_name"], "A ES")
         self.assertEqual(jc["default_voice"], "Spanish-voice")  # override

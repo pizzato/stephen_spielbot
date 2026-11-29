@@ -39,7 +39,7 @@ from dataclasses import replace as _dc_replace
 from pipeline.llm import Scene, NEGATIVE_PROMPT, narration_language_name
 from pipeline import engines as _engines
 from pipeline import performance as _performance
-from pipeline import shot_gate
+from pipeline import shot_gate, video_library
 from pipeline import prompts as _prompts
 from pipeline.comfyui import (
     compatible_video_workers, generate_music, generate_with_engine,
@@ -1711,16 +1711,6 @@ def main(work_dir: Path) -> None:
     )
     status_file = work_dir / "progress.json"
 
-    # Work dir name → derive slug and stamp for final output path
-    dir_name = work_dir.name
-    # Find slug and stamp — the format is {slug}-{stamp} where stamp is YYYYMMDD-HHMMSS
-    import re
-    m = re.match(r"^(.+)-(\d{8}-\d{6})$", dir_name)
-    if m:
-        slug, stamp = m.group(1), m.group(2)
-    else:
-        slug, stamp = dir_name, "resumed"
-
     write_progress(status_file, 0, "Resume: starting…")
 
     # ── Dialogue scenes (acted, via H3 Ref2VA) ───────────────────────────────
@@ -2441,7 +2431,10 @@ def main(work_dir: Path) -> None:
     # ── Final assembly (90–100%) ─────────────────────────────────────────────
     combined     = work_dir / "combined.mp4"
     ambient_path: Path | None = work_dir / "ambient.wav"
-    final_path   = OUTPUT_DIR / f"{slug}-{stamp}.mp4"
+    final_dir = OUTPUT_DIR
+    if work_dir.parent.parent == OUTPUT_DIR and work_dir.parent.name in video_library.STAGES:
+        final_dir = work_dir.parent
+    final_path = final_dir / f"{work_dir.name}.mp4"
 
     if scene_ambient_wavs:
         try:
@@ -2592,10 +2585,16 @@ if __name__ == "__main__":
     if len(sys.argv) != 2:
         print(f"Usage: {sys.argv[0]} <work_dir>", file=sys.stderr)
         sys.exit(1)
-    work_dir = Path(sys.argv[1]).expanduser().resolve()
+    work_dir = video_library.resolve_path(OUTPUT_DIR, Path(sys.argv[1]).expanduser().absolute())
     if not work_dir.is_dir():
         print(f"Not a directory: {work_dir}", file=sys.stderr)
         sys.exit(1)
+    if video_library.is_job_location(OUTPUT_DIR, work_dir):
+        import app as gapp
+        category = gapp._library_job_category(work_dir)
+        target = "rendering" if category == "scripts" else category
+        if work_dir.parent != OUTPUT_DIR / target:
+            work_dir = gapp._move_library_job(work_dir, target)
     try:
         main(work_dir)
     except Exception as exc:

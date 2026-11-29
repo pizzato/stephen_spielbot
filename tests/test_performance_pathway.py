@@ -1309,8 +1309,9 @@ class StartGenerationActedTests(unittest.TestCase):
         finally:
             store.close()
         with mock.patch.object(gapp, "_launch_generation_job", return_value={}):
-            self.backend.start_generation(self.backend.GenerateBody(
+            started = self.backend.start_generation(self.backend.GenerateBody(
                 job_id=job_id, work_dir=str(wd), video_title="My Film Title"))
+        wd = Path(started["work_dir"])
         scenes = json.loads((wd / "script.json").read_text())
         by_id = {s["id"]: s for s in scenes}
         self.assertEqual(by_id[1]["image_prompt"], "")            # acted: untouched

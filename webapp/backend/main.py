@@ -29,11 +29,11 @@ import uuid
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from functools import partial
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 # Make the repo root importable so `import app` and `import pipeline.*` resolve
 # the same way they do when app.py runs directly.
@@ -94,6 +94,7 @@ from pipeline.cover_typography import (  # noqa: E402
 
 @asynccontextmanager
 async def _lifespan(_app: "FastAPI"):
+    gapp._prepare_video_library()
     # SPIELBOT_NO_BACKGROUND=1 runs a UI/API-only instance: no automation tick,
     # no publish scheduler, no re-render requeue. For test/preview servers run
     # NEXT TO the real service — two automation engines over the same queue
@@ -124,6 +125,14 @@ FRONTEND_DIST = REPO_ROOT / "webapp" / "frontend" / "dist"
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
+
+def _current_work_dir(work_dir: str) -> str:
+    """Resolve the stable slug in a bookmark or a request from an older tab."""
+    return str(gapp._resolve_library_path(Path(work_dir))) if work_dir else ""
+
+
+WorkDir = Annotated[str, AfterValidator(_current_work_dir)]
+
 
 def _row_to_dict(row) -> dict:
     """sqlite3.Row → plain dict (JSON-serialisable)."""
@@ -2052,7 +2061,7 @@ class GenerateScriptBody(BaseModel):
     # Music-video flow: the work dir /api/song/draft created (song.json, and
     # background_music.wav once generated). The story is drafted INTO it, from
     # its lyrics, instead of a fresh dir.
-    work_dir: str = ""
+    work_dir: WorkDir = ""
     # Music-video flow: how long each performed clip runs. The generated
     # track's real duration is divided into clips of about this length —
     # 5 gives "5-second parts". 0 = the acted default (~10 s takes).
@@ -2477,9 +2486,11 @@ def _portraits_in_background(work_dir: str, style_name: str, n: int) -> None:
     Tracked because it is a run of image generations on a worker — without it
     the Activity screen shows nothing while the GPU is busy on portraits."""
     try:
-        with _track_op(f"Painting {n} character portrait{'' if n == 1 else 's'}",
-                       Path(work_dir).name, work_dir=work_dir):
-            gapp.generate_all_script_portraits(work_dir, style_name)
+        with _reassemble_lock(Path(work_dir)):
+            work_dir = _current_work_dir(work_dir)
+            with _track_op(f"Painting {n} character portrait{'' if n == 1 else 's'}",
+                           Path(work_dir).name, work_dir=work_dir):
+                gapp.generate_all_script_portraits(work_dir, style_name)
     except Exception:
         gapp.logger.warning("Background portrait generation failed for %s",
                             work_dir, exc_info=True)
@@ -2663,7 +2674,7 @@ class StoryChapterEdit(BaseModel):
 
 
 class DivideStoryBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     # Edited chapter texts from the Create review panel; [] keeps the draft as-is.
     chapters: list[StoryChapterEdit] = []
     voice: str = ""
@@ -3536,7 +3547,7 @@ def _import_song_file(wd: Path, data: str, filename: str) -> dict:
 
 
 class SongUploadBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     filename: str = ""
     data: str          # base64 (optionally a data URL)
 
@@ -3633,7 +3644,7 @@ def _suno_style_options(style: dict) -> dict:
 
 
 class SongGenerateBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     music_engine: Literal["minimax-music3", "suno"] = "minimax-music3"
     suno_options: SunoGenerationOptions | None = None
     caption: str = ""
@@ -3874,7 +3885,7 @@ def song_generate(body: SongGenerateBody) -> dict:
 
 
 class SongExtendBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     seconds: float = 3.0
 
 
@@ -3943,7 +3954,7 @@ def song_extend(body: SongExtendBody) -> dict:
 
 
 class SongConvertBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     voice: str
 
 
@@ -5114,6 +5125,7 @@ def _register_script_into(wd: Path, scenes_list: list, *, video_title: str,
 
 @api.get("/api/scripts/load")
 def load_script(work_dir: str = Query("")) -> dict:
+    work_dir = _current_work_dir(work_dir)
     if not work_dir:
         raise HTTPException(400, "Choose a saved script.")
     wd = Path(work_dir)
@@ -5444,6 +5456,7 @@ def load_performance_script(work_dir: str = Query("")) -> dict:
     the prompt cites slot numbers and a screen that only showed the prompt would
     leave you guessing which reference is which. Resolved by the same function
     the renderer uses, so the screen and the render never disagree."""
+    work_dir = _current_work_dir(work_dir)
     if not work_dir:
         raise HTTPException(400, "Choose a saved script.")
     wd = Path(work_dir)
@@ -5568,7 +5581,7 @@ def load_performance_script(work_dir: str = Query("")) -> dict:
 
 
 class DuplicateScriptBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     title: str = ""
 
 
@@ -5639,7 +5652,7 @@ def duplicate_script(body: DuplicateScriptBody) -> dict:
 
 
 class DuplicateRenderBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     resolution: str
     title: str = ""
 
@@ -5906,7 +5919,7 @@ def restyle_job(job_id: str, body: RestyleBody) -> dict:
 
 
 class DuplicateRestyleBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     style_name: str = ""
     style: str = ""
     repaint_cast: bool = True
@@ -7711,7 +7724,7 @@ def _job_music_enabled(job_id: str, ss: dict) -> bool:
 
 class GenerateBody(BaseModel):
     job_id: str
-    work_dir: str
+    work_dir: WorkDir
     video_title: str = ""
     title: str = ""
     n_scenes: int = 0
@@ -7727,21 +7740,31 @@ def start_generation(body: GenerateBody) -> dict:
     """Port of app.on_generate's Gradio-free core: build the Scene list, write
     job_config.json/progress.json, register the durable generation plan, and
     launch the resumable worker subprocess."""
-    job_id, work_dir_str = body.job_id, body.work_dir
-    if not job_id or not work_dir_str:
+    if not body.job_id or not body.work_dir:
         raise HTTPException(400, "No generated script available. Generate the script again.")
-    work_dir = Path(work_dir_str)
-    if not _safe_under(work_dir, gapp.OUTPUT_DIR):
-        raise HTTPException(400, "Work path is outside the output folder.")
+    with _reassemble_lock(Path(body.work_dir)):
+        work_dir = gapp._resolve_library_path(Path(body.work_dir))
+        if not gapp._is_library_job_path(work_dir):
+            raise HTTPException(400, "Choose a script folder inside the output folder.")
+        return _start_generation_locked(body, work_dir)
 
+
+def _start_generation_locked(body: GenerateBody, work_dir: Path) -> dict:
+    job_id = body.job_id
     store = DurableStore.default()
     try:
-        scene_rows = store.scene_rows(job_id)
         job_row = store.get_job(job_id)
+        if job_row is None or Path(job_row["work_dir"]).resolve() != work_dir.resolve():
+            raise HTTPException(400, "The script does not belong to this project folder.")
+        if not store.scene_count(job_id):
+            raise HTTPException(400, "No scene data available. Generate the script again.")
+        category = gapp._library_job_category(work_dir)
+        if category not in ("archived", "approved"):
+            category = "rendering"
+        work_dir = _move_idle_library_job(work_dir, category)
+        scene_rows = store.scene_rows(job_id)
     finally:
         store.close()
-    if not scene_rows:
-        raise HTTPException(400, "No scene data available. Generate the script again.")
 
     cfg = gapp.load_config()
     # Style profile: explicit request → stamped on the job at script time →
@@ -7945,6 +7968,10 @@ def start_generation(body: GenerateBody) -> dict:
         pass
     job_cfg["queue_item_id"] = queue_item_id
 
+    previous = _film_job_config(work_dir)
+    for key in ("archived", "starred", "publish_approved", "publish_approved_at"):
+        if key in previous:
+            job_cfg[key] = previous[key]
     (work_dir / "job_config.json").write_text(json.dumps(job_cfg, indent=2))
     (work_dir / "progress.json").write_text(
         json.dumps({"pct": 0, "msg": "Generation job queued", "ts": time.time()})
@@ -8023,6 +8050,7 @@ def _reconciled_render_pct(wd) -> int:
 
 @api.get("/api/progress")
 def progress(work_dir: str = Query("")) -> dict:
+    work_dir = _current_work_dir(work_dir)
     wd = gapp._preferred_work_dir(work_dir)
     if wd is None:
         return {"pct": 0, "msg": "Waiting to start…", "work_dir": "", "done": False,
@@ -8077,7 +8105,7 @@ def progress(work_dir: str = Query("")) -> dict:
 
 
 class JobActionBody(BaseModel):
-    work_dir: str = ""
+    work_dir: WorkDir = ""
 
 
 @api.post("/api/jobs/pause")
@@ -8106,12 +8134,7 @@ def delete_job(body: JobActionBody) -> dict:
     """Stop an active render (kill its process), remove any queue entry pointing to it, then delete its files."""
     work_dir = body.work_dir
     wd = Path(work_dir)
-    out = gapp.OUTPUT_DIR.resolve()
-    try:
-        wd_res = wd.resolve()
-    except OSError:
-        raise HTTPException(400, "Invalid path.")
-    if not work_dir or wd_res == out or wd_res.parent != out:
+    if not gapp._is_library_job_path(wd):
         raise HTTPException(400, "Refusing to delete outside the videos directory.")
     # Kill the render subprocess before its files vanish. on_cancel_active_job
     # alone only cancels DurableStore tasks — and no-ops entirely when the job
@@ -8134,7 +8157,7 @@ def delete_job(body: JobActionBody) -> dict:
     import shutil
     if wd.exists():
         shutil.rmtree(wd, ignore_errors=True)
-    canonical = gapp.OUTPUT_DIR / f"{wd.name}.mp4"
+    canonical = wd.parent / f"{wd.name}.mp4"
     if canonical.exists():
         canonical.unlink(missing_ok=True)
     return {"ok": True, "deleted": wd.name}
@@ -8148,12 +8171,7 @@ def mark_job_seen(body: JobActionBody) -> dict:
     wd = Path(body.work_dir)
     if not _safe_under(wd, gapp.OUTPUT_DIR):
         raise HTTPException(400, "Work path is outside the output folder.")
-    out = gapp.OUTPUT_DIR.resolve()
-    try:
-        wd_res = wd.resolve()
-    except OSError:
-        raise HTTPException(400, "Invalid path.")
-    if not body.work_dir or wd_res == out or wd_res.parent != out:
+    if not gapp._is_library_job_path(wd):
         raise HTTPException(400, "Refusing to write outside the videos directory.")
     jp = wd / "job.json"
     if not jp.exists():
@@ -8168,7 +8186,7 @@ def mark_job_seen(body: JobActionBody) -> dict:
 
 
 class FilmMetaBody(BaseModel):
-    work_dir: str = ""
+    work_dir: WorkDir = ""
     title: str | None = None      # rename the display title (never the folder)
     starred: bool | None = None
     archived: bool | None = None
@@ -8181,33 +8199,29 @@ def set_film_meta(body: FilmMetaBody) -> dict:
     wholesale on completion/error, so flags there wouldn't survive a re-render.
     The rename shares _save_video_title with the Publish screen's save, so both
     paths land in the same places (durable record, job_config, pending queue
-    item); the work FOLDER is never renamed — its name keys the durable job id,
-    the published final's path and deep links."""
+    item). The slug stays the same when archiving moves the folder."""
     wd = Path(body.work_dir)
     if not _safe_under(wd, gapp.OUTPUT_DIR):
         raise HTTPException(400, "Work path is outside the output folder.")
-    out = gapp.OUTPUT_DIR.resolve()
-    try:
-        wd_res = wd.resolve()
-    except OSError:
-        raise HTTPException(400, "Invalid path.")
-    if not body.work_dir or wd_res == out or wd_res.parent != out:
+    if not gapp._is_library_job_path(wd):
         raise HTTPException(400, "Refusing to write outside the videos directory.")
     if not wd.exists():
         raise HTTPException(404, "Film not found.")
     title = (body.title or "").strip()
     if body.title is not None and not title:
         raise HTTPException(400, "Title cannot be empty.")
-    if title:
-        _save_video_title(wd, title)
-    if body.starred is not None or body.archived is not None:
-        jc = _film_job_config(wd)
-        if body.starred is not None:
-            jc["starred"] = bool(body.starred)
+    with _reassemble_lock(wd):
+        wd = gapp._resolve_library_path(wd)
         if body.archived is not None:
-            jc["archived"] = bool(body.archived)
-        _write_film_job_config(wd, jc)
-    return {"ok": True, "title": title}
+            wd = _move_idle_library_job(wd, gapp._library_job_category(wd, archived=body.archived),
+                                        flags={"archived": body.archived})
+        if title:
+            _save_video_title(wd, title)
+        if body.starred is not None:
+            jc = _film_job_config(wd)
+            jc["starred"] = body.starred
+            _write_film_job_config(wd, jc)
+    return {"ok": True, "title": title, "work_dir": str(wd)}
 
 
 # ── library / recent jobs ────────────────────────────────────────────────────
@@ -8436,13 +8450,13 @@ def list_jobs(view: Literal["all", "films", "scripts", "recent"] = "all") -> dic
 # ── working-file cleanup ─────────────────────────────────────────────────────
 
 class WorkingFilesBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
 
 
 def _working_files_dir(work_dir: str) -> Path:
     raw = Path(work_dir)
     wd = raw.resolve()
-    if raw.is_symlink() or wd.parent != gapp.OUTPUT_DIR.resolve():
+    if raw.is_symlink() or not gapp._is_library_job_path(raw):
         raise HTTPException(400, "Choose a film folder inside the output folder.")
     if not wd.is_dir() or not (wd / "job_config.json").is_file():
         raise HTTPException(404, "Film directory not found.")
@@ -8559,6 +8573,7 @@ def _sweep_working_files() -> None:
 
 @api.get("/api/films/working-files")
 def film_working_files(work_dir: str = Query(...)) -> dict:
+    work_dir = _current_work_dir(work_dir)
     wd = _working_files_dir(work_dir)
     state = _working_files_state(wd)
     reason = _working_files_blocked(wd)
@@ -8581,19 +8596,19 @@ def _require_working_video(wd: Path) -> None:
 # ── remix ────────────────────────────────────────────────────────────────────
 
 class RemixBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     voice_vol: float = 100
     music_vol: float = 18
     ambient_vol: float = 0
 
 
 class RemixNarratorBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     voice: str = ""
 
 
 class RemixUpscaleBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     # Blank for the factor modes (flashvsr_2x/4x, ltx_latent_2x): they finish at
     # the film's size times their factor, so there is no target to choose.
     target_resolution: str = ""
@@ -8601,7 +8616,7 @@ class RemixUpscaleBody(BaseModel):
 
 
 class RemixVideoSelectBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     version_id: int
 
 
@@ -8652,6 +8667,7 @@ def _remix_song_info(wd: Path) -> dict | None:
 
 @api.get("/api/remix")
 def remix_load(work_dir: str = Query("")) -> dict:
+    work_dir = _current_work_dir(work_dir)
     from pipeline.suno_music import list_suno_takes
     wd = Path(work_dir) if work_dir else gapp._latest_work_dir()
     if wd is None:
@@ -8783,7 +8799,7 @@ def remix_apply(body: RemixBody) -> dict:
 
 
 class RemixSubtitlesBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     burn: bool = True
 
 
@@ -9013,7 +9029,7 @@ def remix_narrator(body: RemixNarratorBody) -> dict:
 
 
 class LocalizeFilmBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     language: str
 
 
@@ -9346,6 +9362,7 @@ def _run_localize_edit(task_id: str, wd: Path, lang: str, changed: dict[int, str
 def localize_scripts(work_dir: str = Query(...)) -> dict:
     """Every saved localization for a film: per-scene original + translated
     narration (for the edit UI), plus whether a dubbed-audio export exists."""
+    work_dir = _current_work_dir(work_dir)
     from pipeline.chatterbox import LANGUAGES
 
     wd = Path(work_dir)
@@ -9393,7 +9410,7 @@ def localize_scripts(work_dir: str = Query(...)) -> dict:
 
 
 class LocalizeScriptBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     language: str
     scenes: dict[str, str]
 
@@ -9472,7 +9489,7 @@ def _localize_metadata(wd: Path, lang: str) -> dict[str, str]:
 
 
 class LocalizeMetadataBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     language: str
 
 
@@ -9507,7 +9524,7 @@ def localize_metadata(body: LocalizeMetadataBody) -> dict:
 
 
 class LocalizeAudioBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     language: str
 
 
@@ -9630,7 +9647,7 @@ def localize_audio(body: LocalizeAudioBody) -> dict:
 
 
 class SongRealignBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
 
 
 def _song_realign_inputs(wd: Path) -> tuple[list[dict], str]:
@@ -9805,7 +9822,7 @@ def film_realign_song(body: SongRealignBody) -> dict:
 
 
 class MusicRegenBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     music_desc: str = ""
     music_engine: Literal["minimax-music3", "suno"] = "minimax-music3"
     suno_options: SunoGenerationOptions | None = None
@@ -9981,7 +9998,7 @@ def remix_regen_music(body: MusicRegenBody) -> dict:
 
 
 class SunoRemixTakeBody(SunoTakeBody):
-    work_dir: str
+    work_dir: WorkDir
 
 
 @api.post("/api/remix/music/suno/import")
@@ -10026,7 +10043,7 @@ def _remux_with_current_music(wd: Path) -> str:
 
 
 class SongRevoiceBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     voice: str
 
 
@@ -10098,7 +10115,7 @@ def remix_song_voice(body: SongRevoiceBody) -> dict:
 
 
 class MusicSelectBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     version_id: int
 
 
@@ -10700,7 +10717,7 @@ def _maybe_burn_first_frame_cover(wd: Path, final_path: Path | str,
 
 
 class FirstFrameCoverBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     mode: str = "image"  # legacy field — the cover image is the only burn now
     seconds: float | None = None  # hold; None = the style's setting
 
@@ -10830,12 +10847,12 @@ def _maybe_fade_ending(wd: Path, final_path: Path | str) -> None:
 
 
 class FadeEndingBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     seconds: float = _FADE_ENDING_DEFAULT
 
 
 class FadeEndingRemoveBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
 
 
 @api.post("/api/remix/fade-ending")
@@ -11001,16 +11018,16 @@ def _maybe_apply_title_cards(wd: Path, final_path: Path | str) -> None:
 
 
 class TitleCardsBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     title_cards: dict
 
 
 class TitleCardsRemoveBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
 
 
 class TitleCardImageBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     card_id: str
     filename: str = ""
     data: str
@@ -11145,7 +11162,7 @@ def remix_title_card_image(body: TitleCardImageBody) -> dict:
 
 
 class TitleCardPreviewBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     card: dict
 
 
@@ -12823,6 +12840,7 @@ def _video_title_for(wd: Path) -> str:
 
 @api.get("/api/youtube/post/prefill")
 def yt_post_prefill(work_dir: str = Query("")) -> dict:
+    work_dir = _current_work_dir(work_dir)
     wd = Path(work_dir) if work_dir else gapp._latest_work_dir()
     if wd is None or not wd.exists():
         raise HTTPException(404, "No finished film found.")
@@ -12893,7 +12911,7 @@ def yt_post_prefill(work_dir: str = Query("")) -> dict:
 
 
 class DescribeBody(BaseModel):
-    work_dir: str = ""
+    work_dir: WorkDir = ""
     title: str = ""
     instruction: str = ""          # optional "tell it how" steering (title regen)
 
@@ -12940,7 +12958,7 @@ def yt_post_title(body: DescribeBody) -> dict:
 
 
 class CoverSaveBody(BaseModel):
-    work_dir: str = ""
+    work_dir: WorkDir = ""
     title: str = ""
     description: str = ""
     queue_item_id: str = ""
@@ -13017,7 +13035,8 @@ def _generate_and_cache_description(work_dir: str, title: str = "") -> str:
     """Generate a YouTube description, save it to description.txt, and return it."""
     desc = _generate_youtube_description(work_dir, title)
     try:
-        _description_path(Path(work_dir)).write_text(desc)
+        with _reassemble_lock(Path(work_dir)):
+            _description_path(gapp._resolve_library_path(Path(work_dir))).write_text(desc)
     except Exception:
         pass
     return desc
@@ -13046,7 +13065,7 @@ def _work_dir_style_name(wd: Path | None) -> str:
 
 def _generate_youtube_description(work_dir: str = "", title: str = "") -> str:
     cfg = gapp.load_config()
-    wd = Path(work_dir) if work_dir else None
+    wd = gapp._resolve_library_path(Path(work_dir)) if work_dir else None
     title = title or (_video_title_for(wd) if wd else "")
     scenes = []
     if wd and wd.exists():
@@ -13118,7 +13137,7 @@ def _cached_tags(wd: Path) -> list[str]:
 def _generate_youtube_tags(work_dir: str = "", title: str = "") -> list[str]:
     """LLM topic tags from the script's narrations. Best-effort — returns []."""
     cfg = gapp.load_config()
-    wd = Path(work_dir) if work_dir else None
+    wd = gapp._resolve_library_path(Path(work_dir)) if work_dir else None
     title = title or (_video_title_for(wd) if wd else "")
     scenes = []
     if wd and wd.exists():
@@ -13145,7 +13164,8 @@ def _generate_and_cache_tags(work_dir: str, title: str = "") -> list[str]:
     tags = _generate_youtube_tags(work_dir, title)
     if tags:
         try:
-            _tags_path(Path(work_dir)).write_text(json.dumps(tags))
+            with _reassemble_lock(Path(work_dir)):
+                _tags_path(gapp._resolve_library_path(Path(work_dir))).write_text(json.dumps(tags))
         except Exception:
             pass
     return tags
@@ -13243,7 +13263,7 @@ def _x_hashtags_for(wd: Path | None, cfg: dict, limit: int = 3) -> str:
 
 
 class CoverBody(BaseModel):
-    work_dir: str = ""
+    work_dir: WorkDir = ""
     title: str = ""
     style: str = ""
     resolution: str = ""
@@ -13477,7 +13497,7 @@ def _cover_engine_and_style(wd: Path, cfg: dict, slot: str) -> tuple[dict, str]:
 
 
 class CoverInpaintBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     mask: str
     prompt: str
     denoise: float | None = None
@@ -13540,7 +13560,7 @@ def inpaint_cover(body: CoverInpaintBody) -> dict:
 
 
 class CoverSelectBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     version_id: int
 
 
@@ -13573,11 +13593,12 @@ def delete_cover_version(body: CoverSelectBody) -> dict:
 
 @api.get("/api/youtube/cover/history")
 def cover_history(work_dir: str = Query(...)) -> dict:
+    work_dir = _current_work_dir(work_dir)
     return {"history": image_history.cover_history(Path(work_dir))}
 
 
 class CoverPhraseBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     phrase: str = ""
 
 
@@ -13633,7 +13654,7 @@ def save_cover_phrase(body: CoverPhraseBody) -> dict:
 
 
 class CoverRetextBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
 
 
 @api.post("/api/youtube/cover/retext")
@@ -13710,7 +13731,7 @@ def subtitle_style_preview(body: SubtitleStylePreviewBody) -> Response:
 
 
 class ThumbnailBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     video_id: str = ""
 
 
@@ -13743,7 +13764,7 @@ def yt_thumbnail(body: ThumbnailBody) -> dict:
 
 
 class PostBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     title: str
     description: str = ""
     category: str = "22"
@@ -13930,6 +13951,7 @@ def _caption_tracks_for_download(wd: Path) -> list[dict]:
 @api.get("/api/film/captions")
 def film_caption_tracks(work_dir: str = Query(...)) -> dict:
     """Caption tracks available to download for a film (see captions.srt)."""
+    work_dir = _current_work_dir(work_dir)
     wd = Path(work_dir)
     if not _safe_under(wd, gapp.OUTPUT_DIR):
         raise HTTPException(400, "Work path is outside the output folder.")
@@ -13941,6 +13963,7 @@ def film_captions_srt(work_dir: str = Query(...), lang: str = Query("")) -> File
     """Download the film's caption track as an SRT file with timings — worded
     in *lang* (the original narration language, or any saved localization)
     and timed to the published cut, exactly as publishing would attach it."""
+    work_dir = _current_work_dir(work_dir)
     wd = Path(work_dir)
     if not _safe_under(wd, gapp.OUTPUT_DIR):
         raise HTTPException(400, "Work path is outside the output folder.")
@@ -14328,7 +14351,7 @@ def x_account_settings(body: XAccountSettingsBody) -> dict:
 
 
 class XPostBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     text: str = ""              # tweet text; defaults to the film title
     title: str = ""
     account: str = ""           # account key override; empty → the film's style's account
@@ -14802,7 +14825,7 @@ def publish_move(body: PublishMoveBody) -> dict:
 
 
 class PublishApproveBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     approved: bool = True
 
 
@@ -14813,17 +14836,19 @@ def publish_approve(body: PublishApproveBody) -> dict:
     (creating a held one if the automation tick hasn't enqueued it yet), then
     flags it. Approved entries then release on the normal schedule/cadence."""
     p = Path(body.work_dir)
-    if not _safe_under(p, gapp.OUTPUT_DIR):
+    if not gapp._is_library_job_path(p):
         raise HTTPException(400, "Work path is outside the output folder.")
-    e = _ensure_publish_entry(p)
-    if e is None:
-        raise HTTPException(404, "Nothing to publish for this film.")
-    pq.update_item(e["id"], approved=bool(body.approved),
-                   approved_at=(time.time() if body.approved else None))
-    _record_publish_approval(p, bool(body.approved))
+    with _reassemble_lock(p):
+        p = gapp._resolve_library_path(p)
+        e = _ensure_publish_entry(p)
+        if e is None:
+            raise HTTPException(404, "Nothing to publish for this film.")
+        flags = {"publish_approved": body.approved,
+                 "publish_approved_at": time.time() if body.approved else None}
+        p = _move_idle_library_job(p, gapp._library_job_category(p, approved=body.approved), flags=flags)
     if body.approved:
         _maybe_clean_working_files(p)
-    return {"ok": True, "approved": bool(body.approved)}
+    return {"ok": True, "approved": body.approved, "work_dir": str(p)}
 
 
 @api.get("/api/x/analytics")
@@ -15593,8 +15618,9 @@ def _start_queue_item(item: dict) -> dict:
             # start_generation wrote queue_item_id="" (the item is already "creating",
             # not "pending", so its title-match misses). Stamp the reverse link now so
             # _auto_post_done recognises this as a queue-driven job and posts it.
+            wd = _current_work_dir(wd)
             _link_queue_item_to_work_dir(item, Path(wd))
-            yt.update_queue_item(item["id"], status="creating")
+            yt.update_queue_item(item["id"], status="creating", work_dir=wd)
             return {"job_id": job_id, "work_dir": wd, "title": title}
 
         topic = item.get("video_prompt") or title
@@ -15633,6 +15659,7 @@ def _start_queue_item(item: dict) -> dict:
             music_desc=gen.get("music_desc", ""), style=gen.get("style", ""),
             style_name=gen.get("style_name", "")))
         # See above: re-link the work dir to this queue item so auto-post finds it.
+        gen["work_dir"] = _current_work_dir(gen["work_dir"])
         _link_queue_item_to_work_dir(item, Path(gen["work_dir"]))
         yt.update_queue_item(item["id"], status="creating", song_parked=False,
                              video_job_id=gen["job_id"], work_dir=gen["work_dir"])
@@ -15658,7 +15685,7 @@ def queue_start(body: QueueIdBody) -> dict:
 
 class FromJobBody(BaseModel):
     job_id: str
-    work_dir: str
+    work_dir: WorkDir
     video_title: str = ""
     # Target length in minutes the script was generated for (display/restart).
     minutes: float = 0.0
@@ -16125,6 +16152,7 @@ def _final_upscale_info(wd: Path) -> dict:
 
 @api.get("/api/films/scenes")
 def film_scenes(work_dir: str = Query(...)) -> dict:
+    work_dir = _current_work_dir(work_dir)
     wd = Path(work_dir)
     if not _safe_under(wd, gapp.OUTPUT_DIR):
         raise HTTPException(400, "Path is outside the output folder.")
@@ -16220,7 +16248,7 @@ def film_scenes(work_dir: str = Query(...)) -> dict:
 
 
 class DeleteFilmSceneBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     scene_id: int
 
 
@@ -16260,7 +16288,7 @@ def delete_film_scene(body: DeleteFilmSceneBody) -> dict:
 
 
 class AddFilmSceneBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     after_scene_id: int = 0  # insert after this scene in display order; 0 ⟹ end
 
 
@@ -16310,7 +16338,7 @@ def add_film_scene(body: AddFilmSceneBody) -> dict:
 
 
 class ReorderFilmScenesBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     order: list
 
 
@@ -16325,7 +16353,7 @@ def reorder_film_scenes(body: ReorderFilmScenesBody) -> dict:
 
 
 class FilmSceneReviewBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     status: str = ""     # "approved" | "todo" | "" (still to be reviewed)
 
 
@@ -16352,7 +16380,7 @@ def set_film_scene_review(scene_id: int, body: FilmSceneReviewBody) -> dict:
 
 
 class ReassembleBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
 
 
 # One reassembly per film at a time: a user click and the automation loop's
@@ -16364,7 +16392,7 @@ _reassemble_locks_guard = threading.Lock()
 
 def _reassemble_lock(wd: Path) -> threading.Lock:
     with _reassemble_locks_guard:
-        return _reassemble_locks.setdefault(str(wd), threading.Lock())
+        return _reassemble_locks.setdefault(job_id_from_work_dir(wd), threading.Lock())
 
 
 _REASSEMBLED_LABEL = "Rebuilt from scenes"
@@ -16565,6 +16593,33 @@ _REASSEMBLE_QUIET_S = 300  # parts must stop changing this long before a sweep
 _curated_skips: dict = {}
 
 
+def _move_idle_library_job(wd: Path, category: str, *, flags=None) -> Path:
+    """Called under the film lock, before changing the metadata or queue approval."""
+    if wd.parent == gapp.OUTPUT_DIR / category:
+        return gapp._move_library_job(wd, category, flags=flags) if flags else wd
+    with _op_lock:
+        active = any(op.get("work_dir") == str(wd) for op in _current_ops.values())
+    meta = gapp._read_json(wd / "job.json") if (wd / "job.json").is_file() else {}
+    if active or _film_edit_busy(wd) or (meta.get("status") == "running"
+                                         and gapp._process_running(meta.get("pid"))):
+        raise HTTPException(409, "Wait for this film's current operation to finish before moving it.")
+    try:
+        moved = gapp._move_library_job(wd, category, flags=flags)
+    except FileExistsError as exc:
+        raise HTTPException(409, f"The destination already exists: {exc.filename or exc}") from exc
+    # The migration rebased activity_log.json. Keep the in-process history
+    # from restoring old paths on its next write.
+    with _op_lock:
+        changed = False
+        for event in _activity_log:
+            if event.get("work_dir") == str(wd):
+                event["work_dir"] = str(moved)
+                changed = True
+        if changed:
+            _persist_activity_log_locked()
+    return moved
+
+
 def _film_edit_busy(wd: Path) -> bool:
     """True while an edit-screen task or an in-flight publish touches this film
     — either makes rewriting the final right now unsafe."""
@@ -16670,7 +16725,7 @@ class FaceTarget(BaseModel):
 
 
 class RerenderSceneBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     component: str  # narration, image, video, scene (fresh frame + acted take), or face_repair
     instruction: str = ""   # optional "tell it how" steering (image/video re-render)
     face_targets: list[FaceTarget] | None = Field(default=None, min_length=1, max_length=gapp._MAX_SCENE_REFERENCES)
@@ -16680,6 +16735,7 @@ class RerenderSceneBody(BaseModel):
 @api.get("/api/films/scenes/{scene_id}/face-repair-options")
 def film_face_repair_options(scene_id: int, work_dir: str = Query(...)) -> dict:
     """Resolve the repair references and show the opening of the selected take."""
+    work_dir = _current_work_dir(work_dir)
     from pipeline import face_repair
 
     wd = Path(work_dir)
@@ -17504,7 +17560,7 @@ def _resume_interrupted_rerenders() -> None:
 
 
 class FilmPreviewSelectBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     version_id: int
 
 
@@ -17573,7 +17629,7 @@ def delete_film_video(scene_id: int, body: FilmPreviewSelectBody) -> dict:
 
 
 class FilmPreviewUploadBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     filename: str = ""
     data: str
 
@@ -17631,7 +17687,7 @@ def upload_film_preview(scene_id: int, body: FilmPreviewUploadBody) -> dict:
 
 
 class FilmTrimBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     end_seconds: float
 
 
@@ -17683,7 +17739,7 @@ def trim_film_scene(scene_id: int, body: FilmTrimBody) -> dict:
 
 
 class FilmContinueBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     seconds: float | None = None
     direction: str = ""
     lines: list | None = None
@@ -17887,7 +17943,7 @@ def continue_film_scene(scene_id: int, body: FilmContinueBody) -> dict:
 
 
 class FilmInpaintBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     mask: str
     prompt: str
     denoise: float | None = None
@@ -17942,6 +17998,7 @@ def film_tasks_for_work_dir(work_dir: str = Query(...)) -> dict:
     resume their spinner, and recently-failed ones re-surface their error so a
     failure that happened while the user was on another screen isn't lost —
     otherwise the scene silently shows its old frame/clip."""
+    work_dir = _current_work_dir(work_dir)
     wd = str(Path(work_dir))
     now = time.time()
     out = []
@@ -17972,7 +18029,7 @@ def film_tasks_for_work_dir(work_dir: str = Query(...)) -> dict:
 
 
 class SpotifyCanvasBody(BaseModel):
-    work_dir: str
+    work_dir: WorkDir
     prompt: str = Field(default="", max_length=1500)
 
 
@@ -17988,6 +18045,7 @@ def _spotify_canvas_film(work_dir: str) -> tuple[Path, Path]:
 
 @api.get("/api/films/spotify-canvas")
 def film_spotify_canvas(work_dir: str = Query(...)) -> dict:
+    work_dir = _current_work_dir(work_dir)
     wd, output = _spotify_canvas_film(work_dir)
     task = next((task for task in film_tasks_for_work_dir(str(wd))["tasks"]
                  if task["component"] == "spotify_canvas"), None)
@@ -18000,6 +18058,7 @@ def film_spotify_canvas(work_dir: str = Query(...)) -> dict:
 
 @api.get("/api/films/spotify-canvas/file")
 def film_spotify_canvas_file(work_dir: str = Query(...), download: bool = False) -> FileResponse:
+    work_dir = _current_work_dir(work_dir)
     wd, output = _spotify_canvas_film(work_dir)
     if not output.is_file():
         raise HTTPException(404, "Generate a Spotify Canvas first.")
@@ -18086,13 +18145,7 @@ def delete_film(body: JobActionBody) -> dict:
     wd = Path(body.work_dir)
     if not _safe_under(wd, gapp.OUTPUT_DIR):
         raise HTTPException(400, "Work path is outside the output folder.")
-    out = gapp.OUTPUT_DIR.resolve()
-    try:
-        wd_res = wd.resolve()
-    except OSError:
-        raise HTTPException(400, "Invalid path.")
-    # Only allow deleting a direct child of the videos directory.
-    if not body.work_dir or wd_res == out or wd_res.parent != out:
+    if not gapp._is_library_job_path(wd):
         raise HTTPException(400, "Refusing to delete outside the videos directory.")
     # Stop running scene re-renders before their files vanish — same bug class
     # as the orphaned resume_generation.py in /api/jobs/delete (PR #76), but
@@ -18102,7 +18155,7 @@ def delete_film(body: JobActionBody) -> dict:
     import shutil
     if wd.exists():
         shutil.rmtree(wd, ignore_errors=True)
-    canonical = gapp.OUTPUT_DIR / f"{wd.name}.mp4"
+    canonical = wd.parent / f"{wd.name}.mp4"
     if canonical.exists():
         canonical.unlink(missing_ok=True)
     return {"ok": True, "deleted": wd.name}
@@ -18641,20 +18694,6 @@ def _enqueue_finished_for_publish(recent_only: bool = True) -> int:
             _restore_publish_approval(p, entry)
             added += 1
     return added
-
-
-def _record_publish_approval(p: Path, approved: bool) -> None:
-    """Mirror an approval onto the film itself. The publish-queue entry is the
-    working copy, but entries come and go — deleting a film drops one, and a
-    re-scan builds a fresh one that knows nothing of an earlier approval. The
-    film's own job_config.json is what makes the decision outlive its entry."""
-    try:
-        jc = _film_job_config(p)
-        jc["publish_approved"] = bool(approved)
-        jc["publish_approved_at"] = time.time() if approved else None
-        _write_film_job_config(p, jc)
-    except Exception:
-        pass
 
 
 def _restore_publish_approval(p: Path, entry: dict | None) -> None:
@@ -19437,7 +19476,7 @@ def engagement_best_times(body: EngagementBody) -> dict:
 @api.get("/api/file")
 def serve_file(path: str = Query(...)):
     from pipeline import suno
-    p = Path(path)
+    p = gapp._resolve_library_path(Path(path))
     if p.resolve() == suno._TOKEN_PATH.resolve():
         raise HTTPException(404, "File not found.")
     roots = [gapp.OUTPUT_DIR, gapp.VOICES_DIR, gapp.CONFIG_FILE.parent]

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { Card, Field, Segmented, Button, Icon, Banner, Check, Chip, RegenLabel, GuidedRegenButton, VersionStrip } from '../components.jsx'
 import { api } from '../api.js'
 
@@ -50,6 +50,7 @@ export default function Publish({ initialWorkDir, go }) {
   const [channels, setChannels] = useState([])
   const [channel, setChannel] = useState('')
   const [workDir, setWorkDir] = useState('')
+  const selectedFilm = useRef('')
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [videoHistory, setVideoHistory] = useState(null)
@@ -116,26 +117,35 @@ export default function Publish({ initialWorkDir, go }) {
   }, [])
 
   useEffect(() => {
+    let active = true
     api.ytPostOptions().then((o) => {
+      if (!active) return
       setOpts(o)
       setCategory(o.default_category || '22')
       setPrivacy(o.default_privacy || 'private')
       // Honour a film passed in from the Films screen; otherwise pick the newest.
-      const target = (initialWorkDir && o.finished?.some((f) => f.work_dir === initialWorkDir))
-        ? initialWorkDir
-        : o.finished?.[0]?.work_dir
+      const target = initialWorkDir || o.finished?.[0]?.work_dir
       if (target) selectFilm(target)
-    }).catch((e) => setError(e.message))
+    }).catch((e) => { if (active) setError(e.message) })
     refreshChannels()
     refreshXAccounts()
+    return () => { active = false; selectedFilm.current = '' }
   }, [initialWorkDir])
 
 
   const selectFilm = async (wd) => {
+    selectedFilm.current = wd
     setWorkDir(wd); setError(''); setStatus(''); setConfirming(false); setReuploading(false); setYoutubeUrl(''); setYoutubeVideoId('')
+    setFinalUrl('')
     setXStatus(''); setXError(''); setXUrl('')
     try {
       const p = await api.ytPostPrefill(wd)
+      if (selectedFilm.current !== wd) return
+      setWorkDir(p.work_dir)
+      // A deep link can also open a film older than the recent picker entries.
+      setOpts((o) => o.finished.some((f) => f.work_dir === p.work_dir) ? o : {
+        ...o, finished: [{ work_dir: p.work_dir, label: p.title }, ...o.finished],
+      })
       setTitle(p.title || '')
       setDescription(p.description || '')
       setOrigMeta({ title: p.title || '', description: p.description || '' })
@@ -151,7 +161,9 @@ export default function Publish({ initialWorkDir, go }) {
       if (p.first_frame_cover_seconds) setFfSeconds(p.first_frame_cover_seconds)
       setFfStatus('')
       setCoverHist(null)
-      api.coverHistory(wd).then((r) => setCoverHist(r.history)).catch(() => {})
+      api.coverHistory(p.work_dir).then((r) => {
+        if (selectedFilm.current === wd) setCoverHist(r.history)
+      }).catch(() => {})
       setFinalUrl(p.final_url || '')
       setYoutubeUrl(p.youtube_url || '')
       setYoutubeVideoId(p.youtube_video_id || '')
@@ -167,16 +179,20 @@ export default function Publish({ initialWorkDir, go }) {
       // A portrait film is a Short — the timing model weighs that differently.
       const isShort = !!(p.vid_width && p.vid_height && Number(p.vid_height) > Number(p.vid_width))
       api.engagementBestTimes({ title: p.title || '', description: p.description || '', is_short: isShort, channel: p.channel || '' })
-        .then(setBestTimes).catch(() => {})
+        .then((r) => { if (selectedFilm.current === wd) setBestTimes(r) }).catch(() => {})
       // If the film's selected cut is a localized one, prefill its localized
       // title/description too (translated on first use, cached after).
       const selV = p.video_history?.versions?.find((v) => v.id === p.video_history?.selected)
       if (selV?.lang && selV.lang !== (p.original_lang || 'en')) {
-        api.localizeMetadata({ work_dir: wd, language: selV.lang })
-          .then((m) => { if (m.title) setTitle(m.title); if (m.description) setDescription(m.description) })
+        api.localizeMetadata({ work_dir: p.work_dir, language: selV.lang })
+          .then((m) => {
+            if (selectedFilm.current !== wd) return
+            if (m.title) setTitle(m.title)
+            if (m.description) setDescription(m.description)
+          })
           .catch(() => {})
       }
-    } catch (e) { setError(e.message) }
+    } catch (e) { if (selectedFilm.current === wd) setError(e.message) }
   }
 
   // Switch which final cut (language/upscale version) gets published. Swapping

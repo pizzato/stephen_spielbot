@@ -68,7 +68,8 @@ from pipeline.orchestrator import DurableStore
 from pipeline.worker_pool import WorkerPool, idle_workers
 from pipeline import ui_activity
 from pipeline import image_history
-from pipeline import working_files
+from pipeline import video_library, working_files
+from pipeline import publish_queue
 from pipeline import prompts as prompt_store
 from pipeline import engines
 from pipeline.cover_typography import DEFAULT_COVER_TYPOGRAPHY
@@ -1741,9 +1742,7 @@ def _is_job_running() -> bool:
         pass
     try:
         cutoff = time.time() - 86400  # ignore stale jobs older than 24 h
-        for d in OUTPUT_DIR.iterdir():
-            if not d.is_dir():
-                continue
+        for d in video_library.iter_jobs(OUTPUT_DIR):
             cfg_file = d / "job_config.json"
             if cfg_file.exists() and not _has_finished_video(d):
                 if cfg_file.stat().st_mtime > cutoff:
@@ -2002,6 +2001,84 @@ def _job_meta_path(work_dir: Path) -> Path:
     return work_dir / "job.json"
 
 
+def _resolve_library_path(path: Path | str) -> Path:
+    return video_library.resolve_path(OUTPUT_DIR, Path(path))
+
+
+def _library_job_record(wd: Path) -> dict:
+    store = DurableStore.default()
+    try:
+        return dict(store.get_job_by_work_dir(wd) or {})
+    finally:
+        store.close()
+
+
+def _is_library_job_path(wd: Path) -> bool:
+    wd = Path(wd)
+    return (video_library.is_job_location(OUTPUT_DIR, wd) and wd.is_dir()
+            and (video_library.has_markers(wd) or bool(_library_job_record(wd))))
+
+
+def _library_job_category(wd: Path, *, archived=None, approved=None) -> str:
+    cfg = _read_json(wd / "job_config.json") if (wd / "job_config.json").is_file() else {}
+    if archived is None:
+        archived = cfg.get("archived")
+    if archived:
+        return "archived"
+    if approved is None:
+        approved = cfg.get("publish_approved")
+        if approved is None:
+            approved = (publish_queue.item_by_work_dir(str(wd)) or {}).get("approved")
+    if approved:
+        return "approved"
+    if (wd.parent.name == "rendering" or (wd / "progress.json").is_file()
+            or (wd / "combined.mp4").is_file() or (wd / "working_files.json").is_file()
+            or (wd.parent / f"{wd.name}.mp4").is_file() or any(wd.glob("scene_*_final.mp4"))):
+        return "rendering"
+    meta = _read_json(wd / "job.json") if (wd / "job.json").is_file() else {}
+    if meta.get("status") in {"running", "paused", "error", "cancelled", "done"}:
+        return "rendering"
+    row = _library_job_record(wd)
+    return "rendering" if row.get("status") in {"running", "error", "done"} else "scripts"
+
+
+def _owned_library_final(wd: Path) -> Path | None:
+    """Only move an exact sibling final. Size and modification time cannot prove ownership."""
+    canonical = wd.parent / f"{wd.name}.mp4"
+    if canonical.is_symlink():
+        raise ValueError(f"Cannot move a linked final: {canonical}")
+    if canonical.is_file():
+        return canonical
+    meta = _read_json(wd / "job.json") if (wd / "job.json").is_file() else {}
+    names = []
+    if meta.get("final_path"):
+        recorded = Path(meta["final_path"])
+        if recorded.parent == wd.parent:
+            names.append(recorded.name)
+    if (wd / "progress.json").is_file():
+        msg = str(_read_json(wd / "progress.json").get("msg", ""))
+        match = re.search(r"Done\s+[—-]\s+(.+?\.mp4)\s+\(", msg)
+        if match:
+            names.append(match.group(1))
+    for name in names:
+        candidate = wd.parent / name
+        if (Path(name).name == name and candidate.suffix.lower() == ".mp4"
+                and candidate.is_file() and not candidate.is_symlink()
+                and not _is_another_films_final(candidate, wd)):
+            return candidate
+    return None
+
+
+def _move_library_job(wd: Path, category: str, *, flags=None) -> Path:
+    return video_library.move_job(OUTPUT_DIR, CONFIG_FILE.parent, Path(wd), category,
+                                  _owned_library_final, flags=flags)
+
+
+def _prepare_video_library() -> None:
+    video_library.ensure_stages(OUTPUT_DIR)
+    video_library.recover_move(OUTPUT_DIR, CONFIG_FILE.parent)
+
+
 def _is_another_films_final(candidate: Path, work_dir: Path) -> bool:
     """True when *candidate* is the canonical final of a different work dir.
 
@@ -2012,10 +2089,13 @@ def _is_another_films_final(candidate: Path, work_dir: Path) -> bool:
     mid-render, whose copied progress.json quoted a size within 2 MB of an
     unrelated film's final, got its scenes mixed onto that film's file — which
     was then published under the wrong title)."""
-    return candidate.stem != work_dir.name and (OUTPUT_DIR / candidate.stem).is_dir()
+    return candidate.stem != work_dir.name and (work_dir.parent / candidate.stem).is_dir()
 
 
 def _final_path_for_work_dir(work_dir: Path) -> Path:
+    work_dir = _resolve_library_path(work_dir)
+    if work_dir.parent.name in video_library.STAGES and work_dir.parent.parent == OUTPUT_DIR:
+        return _owned_library_final(work_dir) or work_dir.parent / f"{work_dir.name}.mp4"
     meta_path = _job_meta_path(work_dir)
     if meta_path.exists():
         try:
@@ -2075,10 +2155,11 @@ def _final_path_for_work_dir(work_dir: Path) -> Path:
 
 def _latest_work_dir() -> Path | None:
     candidates: dict[Path, float] = {}
-    for pattern in ("*/progress.json", "*/script.json", "*/job.json"):
-        for path in OUTPUT_DIR.glob(pattern):
-            if path.parent.exists():
-                candidates[path.parent] = max(candidates.get(path.parent, 0.0), path.stat().st_mtime)
+    for wd in video_library.iter_jobs(OUTPUT_DIR):
+        for name in ("progress.json", "script.json", "job.json"):
+            path = wd / name
+            if path.is_file():
+                candidates[wd] = max(candidates.get(wd, 0.0), path.stat().st_mtime)
     if not candidates:
         return None
     return max(candidates, key=lambda p: candidates[p])
@@ -2091,7 +2172,8 @@ def _running_work_dirs() -> list[Path]:
     (job.json says "running" and the recorded pid answers), oldest first."""
     running: list[tuple[float, Path]] = []
     try:
-        for meta_path in OUTPUT_DIR.glob("*/job.json"):
+        for wd in video_library.iter_jobs(OUTPUT_DIR):
+            meta_path = wd / "job.json"
             try:
                 meta = _read_json(meta_path)
             except Exception:
@@ -2106,7 +2188,7 @@ def _running_work_dirs() -> list[Path]:
 
 def _preferred_work_dir(active_job_dir: str = "") -> Path | None:
     if active_job_dir:
-        active = Path(active_job_dir)
+        active = _resolve_library_path(active_job_dir)
         if active.exists():
             return active
     # The mtime heuristic below tracks whichever film wrote a marker file last,
@@ -2394,7 +2476,7 @@ def _active_job_row(active_job_dir: str = ""):
             # A specific job was named: act on exactly that one, never a fallback.
             # (A script/partial with no durable row must NOT resolve to the
             # currently-running render — deleting it would cancel that render.)
-            job = store.get_job_by_work_dir(active_job_dir)
+            job = store.get_job_by_work_dir(_resolve_library_path(active_job_dir))
         else:
             recent = store.recent_jobs(limit=1)
             job = recent[0] if recent else None
@@ -2410,6 +2492,11 @@ def on_resume_active_job(active_job_dir: str):
     work_dir = Path(job["work_dir"])
     if not work_dir.exists():
         return f"Work directory missing: {work_dir}", None, active_job_dir
+    category = _library_job_category(work_dir)
+    if category == "scripts":
+        category = "rendering"
+    if work_dir.parent != OUTPUT_DIR / category:
+        work_dir = _move_library_job(work_dir, category)
     store = DurableStore.default()
     try:
         store.recover_incomplete_tasks(job["id"])
@@ -2503,7 +2590,7 @@ def _list_resumable_jobs() -> list[tuple[str, str]]:
     results = []
     try:
         dirs = sorted(
-            (d for d in OUTPUT_DIR.iterdir() if d.is_dir()),
+            video_library.iter_jobs(OUTPUT_DIR),
             key=lambda d: d.stat().st_mtime,
             reverse=True,
         )
@@ -2526,13 +2613,7 @@ def _list_resumable_jobs() -> list[tuple[str, str]]:
 
 def _script_work_dir(title: str) -> Path:
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    work_dir = OUTPUT_DIR / f"{slugify(title)}-{stamp}"
-    suffix = 1
-    while work_dir.exists():
-        suffix += 1
-        work_dir = OUTPUT_DIR / f"{slugify(title)}-{stamp}-{suffix}"
-    work_dir.mkdir(parents=True, exist_ok=False)
-    return work_dir
+    return video_library.new_script(OUTPUT_DIR, f"{slugify(title)}-{stamp}")
 
 
 def _persist_script_snapshot(work_dir: Path, scenes: list[dict[str, str]]) -> None:
@@ -4890,7 +4971,7 @@ def _list_recent_jobs(max_results: int = 10) -> list[tuple[str, str]]:
     results = []
     try:
         dirs = sorted(
-            (d for d in OUTPUT_DIR.iterdir() if d.is_dir()),
+            video_library.iter_jobs(OUTPUT_DIR),
             key=lambda d: d.stat().st_mtime,
             reverse=True,
         )
@@ -4909,7 +4990,7 @@ def _list_script_jobs() -> list[tuple[str, str]]:
     results = []
     try:
         dirs = sorted(
-            (d for d in OUTPUT_DIR.iterdir() if d.is_dir()),
+            video_library.iter_jobs(OUTPUT_DIR),
             key=lambda d: d.stat().st_mtime,
             reverse=True,
         )
