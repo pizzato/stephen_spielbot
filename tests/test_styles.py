@@ -423,6 +423,7 @@ class StartGenerationStyleTests(TempConfigCase):
                 style_name="A",
             ))
         work_dir = Path(started["work_dir"])
+        self.assertEqual(work_dir.parent, self.output_dir / "rendering" / "A")
         jc = json.loads((work_dir / "job_config.json").read_text())
         self.assertEqual(jc["style_name"], "A")
         self.assertEqual(jc["music_vol"], 11)

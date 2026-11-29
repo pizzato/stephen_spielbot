@@ -65,17 +65,18 @@ ready tasks from the durable graph instead of the controller pushing work.
 ## The render, end to end
 
 1. **Create** drafts a script (`llm.py` or `story.py`) into a fresh work directory under
-   `~/videos/scripts/<slug>-<timestamp>/`.
+   `~/videos/scripts/<style path>/<slug>-<timestamp>/`. The style path follows the
+   selected profile from its root parent to the selected style and is empty for **No style**.
 2. **Script** lets you edit every scene, regenerate any field, and preview first frames.
    Nothing has rendered yet.
 3. **Approve** puts the script in the queue. Starting the render moves its work directory
-   to `~/videos/rendering/` and launches `resume_generation.py`.
+   to the same style path under `~/videos/rendering/` and launches `resume_generation.py`.
 4. The render fans scenes across the ComfyUI workers and narration across the TTS
    workers — in parallel, one job per worker. Scenes marked
    [continues the previous scene](performance_films.md#continued-shots) are the
    exception: they chain, rendering in order on one worker.
 5. `assembler.py` muxes scenes, narration, and music into the final cut.
-6. The final lands at `~/videos/rendering/<name>.mp4`, alongside the work directory that produced it.
+6. The final lands at `~/videos/rendering/<style path>/<name>.mp4`, alongside the work directory that produced it.
    Publish approval moves both to `~/videos/approved/`. Archiving moves both to `~/videos/archived/`.
 
 Automatic music generation, including scoring during rendering, uses MiniMax Music

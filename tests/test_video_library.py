@@ -93,3 +93,38 @@ def test_collision_cannot_overwrite_or_claim_another_final(library):
     assert video_library.new_script(library, "film").name == "film-2"
     app._prepare_video_library()
     assert src.exists()
+
+
+def test_organizer_uses_recorded_lineage_and_can_refile_a_changed_parent(library, monkeypatch, capsys):
+    cfg = {"styles": [{"name": "Music"}, {"name": "Artist", "parent": "Music"},
+                      {"name": "Acoustic", "parent": "Artist"}, {"name": "Label"}]}
+    monkeypatch.setattr(app, "load_config", lambda: cfg)
+    video_library.ensure_stages(library)
+    old = project(library / "approved", "film", {"style_name": "Acoustic", "publish_approved": True})
+    (old / "create_brief.json").write_text(json.dumps({"style_name": "Old artist name"}))
+    final = old.parent / "film.mp4"
+    final.write_bytes(b"cut")
+    organize(apply=False, leave=set())
+    assert "approved/Music/Artist/Acoustic/" in capsys.readouterr().out
+    assert not (old.parent / "Music").exists()
+    organize(apply=True, leave=set())
+    current = old.parent / "Music" / "Artist" / "Acoustic" / old.name
+    assert app._resolve_library_path(old) == current
+    assert app._final_path_for_work_dir(old).read_bytes() == b"cut"
+    cfg["styles"][1]["parent"] = "Label"
+    organize(apply=True, leave=set())
+    updated = old.parent / "Label" / "Artist" / "Acoustic" / old.name
+    assert app._resolve_library_path(current) == updated
+    assert (updated / "script.json").exists() and app._final_path_for_work_dir(current).read_bytes() == b"cut"
+
+
+def test_library_style_names_are_safe_and_do_not_merge_profiles():
+    cfg = {"styles": [{"name": "Music"}, {"name": "music"}, {"name": "R&B / Pop", "parent": "Music"}]}
+    upper, leaf = app._library_style_parts(cfg, "R&B / Pop")
+    lower, = app._library_style_parts(cfg, "music")
+    assert upper.casefold() != lower.casefold()
+    assert leaf == "R&B ~2F Pop"
+    assert app._library_style_parts(cfg, "(none)") == ()
+    assert app._library_style_parts(cfg, "Retired Artist") == ("Retired Artist",)
+    assert app._library_style_parts(cfg, "..") == ("~2E.",)
+    assert len(app._library_style_parts(cfg, "山" * 100)[0].encode()) <= 255

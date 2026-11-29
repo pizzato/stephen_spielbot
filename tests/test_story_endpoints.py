@@ -231,6 +231,43 @@ class StoryEndpointTests(TempConfigCase):
         self.assertTrue((wd / "script.json").exists())
         self.assertEqual(res["create_brief"]["format"], "narration")
 
+    def test_divide_with_new_profile_refiles_and_releases_lock_before_auto_start(self):
+        draft = self._draft(2)
+        original = Path(draft["work_dir"])
+
+        def enqueue(body):
+            wd = Path(body.work_dir)
+            self.assertEqual(wd.parent, self.output_dir / "scripts" / "Plain")
+            self.assertEqual(body.style_name, "Plain")
+            self.assertTrue(body.approved)
+            lock = backend._reassemble_lock(wd)
+            self.assertTrue(lock.acquire(blocking=False))
+            lock.release()
+            return {"queue_item_id": "queue-id"}
+
+        with mock.patch.object(backend.story_mode, "divide_story",
+                               return_value=(_fake_scenes(2), "", "", [])), \
+             mock.patch.object(backend, "queue_from_job", side_effect=enqueue):
+            res = backend._do_story_divide(backend.DivideStoryBody(
+                work_dir=str(original), style_name="Plain", auto_approve=True))
+        self.assertEqual(res["job_id"], draft["job_id"])
+        self.assertFalse(original.exists())
+        self.assertTrue((Path(res["work_dir"]) / "story.json").is_file())
+        self.assertEqual(res["queue_item_id"], "queue-id")
+
+    def test_existing_song_moves_when_its_story_selects_a_different_style(self):
+        original = backend.gapp._script_work_dir("My Song", "Hero")
+        (original / "song.json").write_text(json.dumps({"lyrics": "Words", "singer": ""}))
+        body = backend.GenerateScriptBody(video_title="My Song", work_dir=str(original),
+                                          n_scenes=2, style_name="Plain", format="Song")
+        with mock.patch.object(backend.story_mode, "generate_story", return_value=_fake_story(2)):
+            res = backend._do_story_generate(body)
+        wd = Path(res["work_dir"])
+        self.assertEqual(wd.parent, self.output_dir / "scripts" / "Plain")
+        self.assertFalse(original.exists())
+        self.assertEqual(json.loads((wd / "song.json").read_text())["lyrics"], "Words")
+        self.assertTrue((wd / "story.json").is_file())
+
     def test_removed_character_is_not_restored_from_cast_brief_or_song(self):
         for edit_path in ("divide", "save", "legacy"):
             with self.subTest(edit_path=edit_path):

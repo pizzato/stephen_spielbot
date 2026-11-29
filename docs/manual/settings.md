@@ -227,7 +227,9 @@ from it.
 
 Styles can have a **parent**. A child stores only what it overrides and resolves the rest
 through the chain, so "Documentary Shorts" can be "Documentary, but portrait and six
-scenes".
+scenes". The same parent chain determines the folders for that style in the
+[video library](films.md#where-the-files-are). After you reparent a style, the controller refiles projects already
+organized by style when they are idle.
 
 A style also carries its own [automation](#automation) — how much of the pipeline runs
 unattended for its films — edited on the Automation tab. Its optional [news

@@ -175,7 +175,8 @@ have completed with the same worker count and resolution.
 ### A scene renders but the film doesn't update
 
 The finished film is `<name>.mp4` beside its [work directory](manual/films.md#where-the-files-are)
-in `~/videos/rendering/`, `~/videos/approved/`, or `~/videos/archived/`. A sweep rebuilds films whose parts are newer
+under `~/videos/rendering/`, `~/videos/approved/`, or `~/videos/archived/`. Follow the
+film's parent and child style folders within that stage. A sweep rebuilds films whose parts are newer
 than the final, once that film's parts have been quiet for ~5 minutes and nothing is
 editing or publishing it. If the published cut is a curated version — an upscale, a
 localization, or a hand-burnt cover — the sweep never touches it: press

@@ -10,6 +10,7 @@ work-dir bookkeeping, job launching, progress polling, and automation.
 import concurrent.futures
 import copy
 import fnmatch
+import hashlib
 import io
 import threading
 import json
@@ -23,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import uuid
 import zipfile
 from datetime import datetime
@@ -2019,6 +2021,52 @@ def _is_library_job_path(wd: Path) -> bool:
             and (video_library.has_markers(wd) or bool(_library_job_record(wd))))
 
 
+def _library_style_name(wd: Path) -> str:
+    """Renders stamp their profile on disk; unrendered scripts store it in SQLite."""
+    config = wd / "job_config.json"
+    if config.is_file():
+        name = _read_json(config).get("style_name")
+        if name:
+            return str(name)
+    row = _library_job_record(wd)
+    name = json.loads(row.get("config_json") or "{}").get("style_name")
+    if name:
+        return str(name)
+    brief = wd / "create_brief.json"
+    return str(_read_json(brief).get("style_name") or "") if brief.is_file() else ""
+
+
+def _library_style_parts(cfg: dict, style_name: str) -> tuple[str, ...]:
+    """Use the profile's display names, following the same ancestry as style settings."""
+    if not style_name or style_name == NO_STYLE:
+        return ()
+    styles = cfg.get("styles") or []
+    target = next((s for s in styles if s.get("name") == style_name), {"name": style_name})
+    # A removed profile keeps its historical name. Keep lookalikes distinct on
+    # case-insensitive and Unicode-normalizing filesystems.
+    names = {s["name"] for s in styles if s.get("name")} | {style_name}
+    folded = [unicodedata.normalize("NFC", name).casefold() for name in names]
+    parts = []
+    for profile in _style_lineage(styles, target):
+        name = profile["name"]
+        # Preserve display names, escaping path separators, control characters,
+        # the escape marker itself, and leading dots that would hide a folder.
+        part = "".join(f"~{ord(c):02X}" if c in '/\\:~' or ord(c) < 32
+                       or (i == 0 and c == ".") else c for i, c in enumerate(name))
+        encoded = part.encode("utf-8")
+        if len(encoded) > 255 or folded.count(unicodedata.normalize("NFC", name).casefold()) > 1:
+            suffix = hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]
+            part = encoded[:240].decode("utf-8", errors="ignore") + "~h" + suffix
+        parts.append(part)
+    return tuple(parts)
+
+
+def _library_job_destination(wd: Path, category: str, *, style_name=None, cfg=None) -> Path:
+    name = _library_style_name(wd) if style_name is None else style_name
+    parts = _library_style_parts(load_config() if cfg is None else cfg, name)
+    return OUTPUT_DIR.joinpath(category, *parts, wd.name)
+
+
 def _library_job_category(wd: Path, *, archived=None, approved=None) -> str:
     cfg = _read_json(wd / "job_config.json") if (wd / "job_config.json").is_file() else {}
     if archived is None:
@@ -2031,7 +2079,7 @@ def _library_job_category(wd: Path, *, archived=None, approved=None) -> str:
             approved = (publish_queue.item_by_work_dir(str(wd)) or {}).get("approved")
     if approved:
         return "approved"
-    if (wd.parent.name == "rendering" or (wd / "progress.json").is_file()
+    if (video_library.stage_for(OUTPUT_DIR, wd) == "rendering" or (wd / "progress.json").is_file()
             or (wd / "combined.mp4").is_file() or (wd / "working_files.json").is_file()
             or (wd.parent / f"{wd.name}.mp4").is_file() or any(wd.glob("scene_*_final.mp4"))):
         return "rendering"
@@ -2069,9 +2117,12 @@ def _owned_library_final(wd: Path) -> Path | None:
     return None
 
 
-def _move_library_job(wd: Path, category: str, *, flags=None) -> Path:
-    return video_library.move_job(OUTPUT_DIR, CONFIG_FILE.parent, Path(wd), category,
-                                  _owned_library_final, flags=flags)
+def _move_library_job(wd: Path, category: str, *, flags=None, style_name=None) -> Path:
+    wd = _resolve_library_path(wd)
+    dest = _library_job_destination(wd, category, style_name=style_name)
+    parts = dest.parent.relative_to(OUTPUT_DIR / category).parts
+    return video_library.move_job(OUTPUT_DIR, CONFIG_FILE.parent, wd, category,
+                                  _owned_library_final, flags=flags, style_parts=parts)
 
 
 def _prepare_video_library() -> None:
@@ -2094,7 +2145,7 @@ def _is_another_films_final(candidate: Path, work_dir: Path) -> bool:
 
 def _final_path_for_work_dir(work_dir: Path) -> Path:
     work_dir = _resolve_library_path(work_dir)
-    if work_dir.parent.name in video_library.STAGES and work_dir.parent.parent == OUTPUT_DIR:
+    if video_library.stage_for(OUTPUT_DIR, work_dir):
         return _owned_library_final(work_dir) or work_dir.parent / f"{work_dir.name}.mp4"
     meta_path = _job_meta_path(work_dir)
     if meta_path.exists():
@@ -2495,7 +2546,7 @@ def on_resume_active_job(active_job_dir: str):
     category = _library_job_category(work_dir)
     if category == "scripts":
         category = "rendering"
-    if work_dir.parent != OUTPUT_DIR / category:
+    if work_dir != _library_job_destination(work_dir, category):
         work_dir = _move_library_job(work_dir, category)
     store = DurableStore.default()
     try:
@@ -2611,9 +2662,10 @@ def _list_resumable_jobs() -> list[tuple[str, str]]:
 
 
 
-def _script_work_dir(title: str) -> Path:
+def _script_work_dir(title: str, style_name: str = "") -> Path:
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    return video_library.new_script(OUTPUT_DIR, f"{slugify(title)}-{stamp}")
+    return video_library.new_script(OUTPUT_DIR, f"{slugify(title)}-{stamp}",
+                                    style_parts=_library_style_parts(load_config(), style_name))
 
 
 def _persist_script_snapshot(work_dir: Path, scenes: list[dict[str, str]]) -> None:

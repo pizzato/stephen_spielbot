@@ -25,7 +25,7 @@ CFG = {
     "default_style": "Film",
     "styles": [
         {"name": "Film", "visual_style": OLD},
-        {"name": "Cartoon", "visual_style": NEW},
+        {"name": "Cartoon", "parent": "Film", "visual_style": NEW},
     ],
 }
 
@@ -84,8 +84,17 @@ class RestyleScriptTests(unittest.TestCase):
         finally:
             store.close()
 
+    def restyle(self, **settings):
+        result = backend._restyle_script(self.wd, **settings)
+        self.wd = Path(result["work_dir"])
+        return result
+
     def test_restyle_rewrites_prompts_job_and_retires_images(self):
-        out = backend._restyle_script(self.wd, style_name="Cartoon", style="")
+        old = self.wd
+        out = self.restyle(style_name="Cartoon", style="")
+        self.assertEqual(self.wd, self.out / "scripts" / "Film" / "Cartoon" / old.name)
+        self.assertEqual(backend.gapp._resolve_library_path(old), self.wd)
+        self.assertEqual(out["job_id"], self.job_id)
 
         rows = json.loads((self.wd / "script.json").read_text())
         self.assertEqual(rows[0]["image_prompt"], f"{NEW}. a fox in a field")
@@ -123,10 +132,10 @@ class RestyleScriptTests(unittest.TestCase):
             store.close()
 
     def test_restyle_is_idempotent_and_keeps_cast_when_asked(self):
-        backend._restyle_script(self.wd, style_name="Cartoon", style="", repaint_cast=False)
+        self.restyle(style_name="Cartoon", style="", repaint_cast=False)
         chars = json.loads((self.wd / "characters.json").read_text())
         self.assertEqual(chars[0]["ref_image"], "fox.png")
-        backend._restyle_script(self.wd, style_name="Cartoon", style="", repaint_cast=False)
+        self.restyle(style_name="Cartoon", style="", repaint_cast=False)
         rows = json.loads((self.wd / "script.json").read_text())
         self.assertEqual(rows[0]["image_prompt"], f"{NEW}. a fox in a field")
 
@@ -139,20 +148,20 @@ class RestyleScriptTests(unittest.TestCase):
                  {"id": 2, "image_prompt": "A cel-animated fox by a river, bold ink outlines."}]
         with mock.patch.object(backend, "_llm_complete",
                                return_value=json.dumps({"scenes": shots})) as writer:
-            backend._restyle_script(self.wd, style_name="Cartoon", style="", repaint_cast=False)
+            self.restyle(style_name="Cartoon", style="", repaint_cast=False)
         self.assertIn(NEW, writer.call_args.args[1])
         rows = backend._read_script_scenes(self.wd)
         self.assertEqual([r["image_prompt"] for r in rows],
                          [r["image_prompt"] for r in shots])
 
     def test_no_style_takes_the_written_sentence_alone(self):
-        backend._restyle_script(self.wd, style_name="(none)", style="Muted pastel palette")
+        self.restyle(style_name="(none)", style="Muted pastel palette")
         rows = json.loads((self.wd / "script.json").read_text())
         self.assertEqual(rows[0]["image_prompt"], "Muted pastel palette. a fox in a field")
         self.assertEqual(backend._read_create_brief(self.wd)["style_name"], "(none)")
 
     def test_no_style_and_no_text_leaves_prompts_bare(self):
-        backend._restyle_script(self.wd, style_name="(none)", style="")
+        self.restyle(style_name="(none)", style="")
         rows = json.loads((self.wd / "script.json").read_text())
         self.assertEqual(rows[0]["image_prompt"], "a fox in a field")
 

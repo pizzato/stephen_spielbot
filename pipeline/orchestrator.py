@@ -80,10 +80,12 @@ def job_id_from_work_dir(work_dir: Path | str) -> str:
     path = Path(work_dir).expanduser().resolve()
     # Preserve legacy identifiers and task dependencies as the project changes stage.
     # The CLI also accepts external work folders, including ones named "scripts".
-    root = path.parent.parent
-    if path.parent.name in STAGES and (root == (Path.home() / "videos").resolve()
-                                       or all((root / stage).is_dir() for stage in STAGES)):
-        path = root / path.name
+    for ancestor in reversed(path.parents):
+        if ancestor.name in STAGES:
+            root = ancestor.parent
+            if root == (Path.home() / "videos").resolve() or all((root / s).is_dir() for s in STAGES):
+                path = root / path.name
+                break
     resolved = str(path)
     digest = hashlib.sha1(resolved.encode("utf-8")).hexdigest()[:16]
     return f"job_{digest}"

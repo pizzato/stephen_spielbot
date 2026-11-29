@@ -2432,7 +2432,7 @@ def main(work_dir: Path) -> None:
     combined     = work_dir / "combined.mp4"
     ambient_path: Path | None = work_dir / "ambient.wav"
     final_dir = OUTPUT_DIR
-    if work_dir.parent.parent == OUTPUT_DIR and work_dir.parent.name in video_library.STAGES:
+    if video_library.stage_for(OUTPUT_DIR, work_dir):
         final_dir = work_dir.parent
     final_path = final_dir / f"{work_dir.name}.mp4"
 
@@ -2593,7 +2593,7 @@ if __name__ == "__main__":
         import app as gapp
         category = gapp._library_job_category(work_dir)
         target = "rendering" if category == "scripts" else category
-        if work_dir.parent != OUTPUT_DIR / target:
+        if work_dir != gapp._library_job_destination(work_dir, target):
             work_dir = gapp._move_library_job(work_dir, target)
     try:
         main(work_dir)

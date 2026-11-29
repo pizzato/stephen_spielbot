@@ -504,7 +504,8 @@ preserving its subjects, location, outfit and composition. The scene previews, c
 portraits painted in the old style are retired (kept in their version strips), so the
 missing previews are painted in the new look straight away and the render uses them. The
 script's brief and queue entry move to the new style too, so approving it renders with
-that style's narrator, engines and mix.
+that style's narrator, engines and mix. Restyling also moves the project into the new
+style's [library folder](films.md#where-the-files-are).
 
 A film that has already rendered is restyled into a *copy* from the film editor's
 [Restyle this film](edit-film.md#restyle-this-film) card, so the original stays intact.
@@ -565,7 +566,7 @@ is on every view.
 ## Approving
 
 **2. Approve → queue** sends the script to the [Queue](queue.md) ready to render.
-Its files stay in `~/videos/scripts/` until the first render starts.
+Its files stay under `~/videos/scripts/`, grouped by the script's style, until the first render starts.
 
 If you got here from a queued request, the button reads **2. Save to queue slot** instead —
 it keeps that item's position and lets it render straight from this script.

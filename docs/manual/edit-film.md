@@ -337,7 +337,7 @@ scenes get their H3 prompt re-assembled under the new style, and the scene image
 and (if ticked) cast looks that carried the old style are retired — kept as versions —
 so the render paints everything in the new look. It goes into the [queue](queue.md)
 approved. The result is a **separate film** with the new style's settings (narrator,
-engines, mix); this film is left exactly as it is.
+engines, mix) and its own project folder in the new style's [library folder](films.md#where-the-files-are).
 
 To change the style of a script that has *not* rendered yet, use **Restyle** on the
 [Script screen](script.md#restyle) instead — it works in place.
