@@ -96,6 +96,43 @@ class FilmMetaTests(unittest.TestCase):
         self.assertTrue(wd.exists())
         self.assertFalse((wd / "job_config.json").exists())
 
+    def test_reparent_refiles_styled_projects_and_retries_a_busy_film(self):
+        styles = [{"name": "Stories"}, {"name": "Kids"}, {"name": "Shorts", "parent": "Stories"}]
+        cfg = {"styles": styles}
+        with mock.patch.object(backend, "_filed_style_topology", None), \
+             mock.patch.object(app, "load_config", return_value=cfg):
+            jobs = []
+            for name in ("free", "busy"):
+                wd = self._film(name)
+                (wd / "job_config.json").write_text(json.dumps({"style_name": "Shorts"}))
+                (wd.parent / f"{wd.name}.mp4").write_bytes(b"film")
+                filed = app._move_library_job(wd, "rendering")
+                self.assertEqual(filed.parent, self.output_dir / "rendering" / "Stories" / "Shorts")
+                jobs.append(filed)
+            flat = self._film("legacy")
+            (flat / "job_config.json").write_text(json.dumps({"style_name": "Shorts"}))
+            backend._sync_style_folders(cfg)
+            # A new draft can still be writing its brief when the topology changes.
+            drafting = jobs[0].parent / "drafting"
+            drafting.mkdir()
+            (drafting / "song.json").write_text("{}")
+            styles[-1]["parent"] = "Kids"
+            free, busy = jobs
+            new_parent = self.output_dir / "rendering" / "Kids" / "Shorts"
+            with backend._reassemble_lock(busy):
+                backend._sync_style_folders(cfg)
+            self.assertTrue(busy.is_dir())
+            self.assertFalse(free.exists())
+            self.assertEqual((new_parent / "free.mp4").read_bytes(), b"film")
+            self.assertTrue(drafting.is_dir())
+            (drafting / "create_brief.json").write_text(json.dumps({"style_name": "Shorts"}))
+            backend._sync_style_folders(cfg)
+            self.assertTrue((new_parent / drafting.name / "song.json").is_file())
+            self.assertEqual(app._resolve_library_path(busy), new_parent / busy.name)
+            self.assertTrue(flat.is_dir())
+            with mock.patch.object(app.video_library, "iter_jobs", side_effect=AssertionError("unexpected scan")):
+                backend._sync_style_folders(cfg)
+
     def test_category_and_nested_assets_are_never_deletion_targets(self):
         wd = self.output_dir / "archived" / "film"
         nested = wd / "localize"

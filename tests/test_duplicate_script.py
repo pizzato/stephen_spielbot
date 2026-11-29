@@ -77,6 +77,19 @@ class DuplicateScriptTests(unittest.TestCase):
         self.assertEqual(self.register.call_args.kwargs["style_name"], "Cinematic")
         self.assertEqual(self.register.call_args.kwargs["music_desc"], "jazz")
 
+    def test_duplicate_is_filed_under_the_profile_its_copied_brief_uses(self):
+        (self.src / "create_brief.json").write_text(json.dumps({"style_name": "Remix"}))
+        result = backend.duplicate_script(backend.DuplicateScriptBody(work_dir=str(self.src)))
+        self.assertEqual(Path(result["work_dir"]).parent, self.out / "scripts" / "Remix")
+        self.assertEqual(self.register.call_args.kwargs["style_name"], "Remix")
+
+    def test_duplicate_recovers_missing_profile_from_local_render_settings(self):
+        self.meta.return_value = ("My Film", "", "", "", {})
+        (self.src / "job_config.json").write_text(json.dumps({"style_name": "Historical"}))
+        result = backend.duplicate_script(backend.DuplicateScriptBody(work_dir=str(self.src)))
+        self.assertEqual(Path(result["work_dir"]).parent, self.out / "scripts" / "Historical")
+        self.assertEqual(self.register.call_args.kwargs["style_name"], "Historical")
+
     def test_music_video_duplicate_keeps_its_song(self):
         # A song film IS its song: without these the copy renders a brand-new
         # lyric-less track over scenes still timed to the original one.

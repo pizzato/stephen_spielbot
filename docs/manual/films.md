@@ -105,8 +105,25 @@ Spielbot keeps each film's work directory and its final MP4 together under `~/vi
 | `approved/` | Films approved for publishing |
 | `archived/` | Archived films, including ones previously approved for publishing |
 
-For example, `~/videos/approved/my-film-20261129-143000/` contains the project files
-and `~/videos/approved/my-film-20261129-143000.mp4` is its final cut.
+Inside each stage, folders follow the parent and child styles in [Settings → Styles](settings.md#styles).
+For example, a film approved for publishing in **Documentary Shorts**, a child of
+**Documentary**, has this layout.
+
+```text
+~/videos/approved/Documentary/Documentary Shorts/
+├── my-film-20261129-143000/
+└── my-film-20261129-143000.mp4
+```
+
+A film assigned directly to **Documentary** lives in `approved/Documentary/`.
+Style folders keep display names, including spaces, accents and ampersands.
+Spielbot escapes slashes, backslashes, colons, tildes, control characters and leading dots
+in folder names. It adds a short suffix to names that exceed the filename length limit
+or would coincide on a case-insensitive or Unicode-normalizing filesystem.
+Projects with **No style** sit directly in their stage folder. A project with a saved
+style name that is no longer in Settings keeps a folder with that name under its stage.
+When you change a parent in Settings, the controller moves projects already filed by
+style to the updated path on its next check. Busy projects move once their work finishes.
 Links to the film in Spielbot keep working as it moves between folders.
 
 A sweep keeps the final in step when a film's parts change, once that
@@ -125,9 +142,10 @@ Archiving preserves the film's working files.
 
 ### Organize an existing library
 
-To move projects from the older flat layout, run the following in the repository
-with the controller's Python environment active. The first command previews the
-destinations. The second moves each recognized project and its matching final MP4.
+To organize existing projects, run the following in the repository with the controller's
+Python environment active. It can migrate both older flat libraries and stage-only
+layouts. The first command previews the destinations. The second moves each
+recognized project and its matching final MP4.
 
 ```bash
 python scripts/organize_video_library.py

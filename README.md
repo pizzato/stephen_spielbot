@@ -81,6 +81,7 @@ engagement model, and optional per-style video attribution metadata and C2PA
 
 Spielbot organizes the [video library](docs/manual/films.md#where-the-files-are)
 under `~/videos/` into `scripts/`, `rendering/`, `approved/`, and `archived/`.
+Within each stage, projects follow the parent and child folders from Settings → Styles.
 Each finished film's MP4 sits alongside its project folder.
 
 ## Quick start

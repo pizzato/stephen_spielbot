@@ -141,14 +141,19 @@ def _row_to_dict(row) -> dict:
     return {k: row[k] for k in row.keys()}
 
 
+def _file_url(path: Path | str, cache_buster: int | None = None) -> str:
+    url = f"/api/file?path={urllib.parse.quote(str(path))}"
+    return url if cache_buster is None else f"{url}&t={cache_buster}"
+
+
 def _busted_file_url(p: Path) -> str:
     """/api/file URL with the file's mtime as a cache-buster, so a rewritten
     final (reassemble, remix) gets a fresh URL and the player refetches it
     instead of replaying the browser's cached copy of the old cut."""
     try:
-        return f"/api/file?path={p}&t={int(p.stat().st_mtime)}"
+        return _file_url(p, int(p.stat().st_mtime))
     except OSError:
-        return f"/api/file?path={p}"
+        return _file_url(p)
 
 
 _WORKER_RUNNING_STATUSES = ("running", "leased")
@@ -331,7 +336,7 @@ def _character_to_json(wd: Path, c: dict) -> dict:
         "description": c.get("description", ""),
         "voice": c.get("voice", ""),
         "has_image": has_image,
-        "image_url": f"/api/file?path={img}&t={int(img.stat().st_mtime)}" if has_image else "",
+        "image_url": _file_url(img, int(img.stat().st_mtime)) if has_image else "",
         "history": image_history.char_history(wd, c.get("id", "")),
     }
 
@@ -1591,7 +1596,7 @@ def _voice_clip_url(cfg: dict, voice_name: str) -> str:
         if v.get("name") == voice_name and v.get("path"):
             pth = Path(v["path"])
             if pth.exists():
-                return f"/api/file?path={pth}"
+                return _file_url(pth)
     return ""
 
 
@@ -1625,7 +1630,7 @@ def _script_chars_ok(wd: Path) -> dict:
                 "voice": c.get("voice", ""),
                 "voice_url": _voice_clip_url(cfg, c.get("voice", "")),
                 "has_image": has,
-                "image_url": f"/api/file?path={img}&t={int(img.stat().st_mtime)}" if has else "",
+                "image_url": _file_url(img, int(img.stat().st_mtime)) if has else "",
                 "scope": "catalogue",
             })
     except Exception:
@@ -1820,7 +1825,7 @@ def voices_test(body: VoiceTest) -> dict:
         except Exception as e:
             raise HTTPException(503, f"Voice test failed: {str(e).splitlines()[0][:200]}")
 
-    return {"ok": True, "url": f"/api/file?path={out}&t={int(out.stat().st_mtime)}", "cached": cached}
+    return {"ok": True, "url": _file_url(out, int(out.stat().st_mtime)), "cached": cached}
 
 
 def _first_live_tts_host(cfg: dict) -> str:
@@ -2507,7 +2512,7 @@ def _persist_generated_script(body: GenerateScriptBody, cfg: dict, ss: dict,
     None creates a fresh one from the title."""
     display_title = (body.video_title or "").strip() or user_topic
     if work_dir is None:
-        work_dir = gapp._script_work_dir(display_title)
+        work_dir = gapp._script_work_dir(display_title, ss["name"])
     job_id = job_id_from_work_dir(work_dir)
     # Music shots already contain the writer's selected look. The profile is
     # planning guidance, not a list of people/locations to paint in every shot.
@@ -2620,7 +2625,7 @@ def _persist_generated_script(body: GenerateScriptBody, cfg: dict, ss: dict,
         daemon=True,
     ).start()
 
-    result = {
+    return {
         "job_id": job_id,
         "work_dir": str(work_dir),
         "title": display_title,
@@ -2635,35 +2640,7 @@ def _persist_generated_script(body: GenerateScriptBody, cfg: dict, ss: dict,
         "scenes": [_scene_to_json(s, work_dir) for s in scenes_list],
         "characters": _script_characters_payload(work_dir),
     }
-    # Attach the script to the queue. Auto-approve enqueues a fresh slot (and may
-    # auto-start a render). Editing a queued request (queue_item_id set) links the
-    # script to that existing slot in place — even without auto-approve — so the
-    # Queue then offers "Edit script" instead of "Create script". An in-place link
-    # never auto-starts a render.
-    if body.auto_approve or body.queue_item_id:
-        queued = queue_from_job(FromJobBody(
-            job_id=job_id,
-            work_dir=str(work_dir),
-            video_title=(body.video_title or display_title).strip(),
-            minutes=float(create_brief.get("minutes") or 0),
-            n_scenes=len(scenes_list),
-            style=style,
-            resolution=body.resolution or ss.get("resolution") or gapp._DEFAULT_RESOLUTION,
-            voice=body.voice or ss.get("voice", ""),
-            music_desc=music_desc,
-            queue_item_id=body.queue_item_id,
-            style_name=ss["name"],
-            # Auto-approve means the user opted to render without review; an
-            # in-place link from the Edit-script flow (queue_item_id only) just
-            # attaches the script and leaves it unapproved for review.
-            approved=bool(body.auto_approve),
-        ))
-        result.update({
-            "auto_approved": bool(body.auto_approve),
-            "queue_item_id": queued.get("queue_item_id", ""),
-            "started": queued.get("started"),
-        })
-    return result
+
 
 
 # ── Story-first: the one way a script is written ─────────────────────────────
@@ -2764,6 +2741,14 @@ def _do_story_generate(body: GenerateScriptBody) -> dict:
     """Story-mode phase 1: draft, judge, and revise the prose story, persist it
     as story.json (phase "story_review"), and return it for the Create review
     panel. _do_story_divide turns it into scenes."""
+    if body.work_dir and (body.format or "").strip().lower() == "song":
+        with _reassemble_lock(Path(body.work_dir)):
+            current = _current_work_dir(body.work_dir)
+            return _draft_story(body.model_copy(update={"work_dir": current}))
+    return _draft_story(body)
+
+
+def _draft_story(body: GenerateScriptBody) -> dict:
     user_topic = (body.topic or "").strip() or (body.video_title or "").strip()
     if not user_topic:
         raise HTTPException(400, "Enter a video title or describe what you want to create.")
@@ -2799,7 +2784,7 @@ def _do_story_generate(body: GenerateScriptBody) -> dict:
     # News identities must exist before casting, not after the song or story.
     work_dir = song_wd
     if source:
-        work_dir = work_dir or gapp._script_work_dir((body.video_title or "").strip() or user_topic)
+        work_dir = work_dir or gapp._script_work_dir((body.video_title or "").strip() or user_topic, ss["name"])
         news_monitor.attach_source(work_dir, source)
         draft_chars += news_monitor.singer_candidates(work_dir)
         if fmt == "song" and not song_data:
@@ -2874,7 +2859,11 @@ def _do_story_generate(body: GenerateScriptBody) -> dict:
         raise HTTPException(500, f"Story generation failed: {str(e).splitlines()[0][:300]}")
 
     display_title = (body.video_title or "").strip() or user_topic
-    work_dir = work_dir or gapp._script_work_dir(display_title)
+    if work_dir is None:
+        work_dir = gapp._script_work_dir(display_title, ss["name"])
+    elif song_wd is not None:
+        work_dir = _move_idle_library_job(work_dir, gapp._library_job_category(work_dir),
+                                          style_name=ss["name"])
     if source and fmt == "song" and song_data and not (work_dir / "song.json").exists():
         # Headless story-first runs must keep the same cast when division
         # later writes the lyrics. Song-first runs already own this file.
@@ -3004,7 +2993,25 @@ def _do_story_divide(body: DivideStoryBody) -> dict:
     dir the draft lives in."""
     if not (body.work_dir or "").strip():
         raise HTTPException(400, "Choose a story draft to divide.")
-    wd = Path(body.work_dir)
+    with _reassemble_lock(Path(body.work_dir)):
+        result, queue_item_id = _divide_story_locked(body, gapp._resolve_library_path(Path(body.work_dir)))
+    # An approved script may immediately start a render and reacquire its film lock.
+    if body.auto_approve or queue_item_id:
+        queued = queue_from_job(FromJobBody(
+            job_id=result["job_id"], work_dir=result["work_dir"],
+            video_title=result["video_title"] or result["title"],
+            minutes=float(result["create_brief"].get("minutes") or 0),
+            n_scenes=len(result["scenes"]), style=result["style"],
+            resolution=result["resolution"], voice=result["voice"],
+            music_desc=result["music_desc"], style_name=result["style_name"],
+            queue_item_id=queue_item_id, approved=body.auto_approve,
+        ))
+        result.update(auto_approved=body.auto_approve, queue_item_id=queued.get("queue_item_id", ""),
+                      started=queued.get("started"))
+    return result
+
+
+def _divide_story_locked(body: DivideStoryBody, wd: Path) -> tuple[dict, str]:
     if not _safe_under(wd, gapp.OUTPUT_DIR):
         raise HTTPException(400, "Story path is outside the output folder.")
     story = _read_story(wd)
@@ -3023,7 +3030,7 @@ def _do_story_divide(body: DivideStoryBody) -> dict:
     # intact and the edited story becomes a new script alongside it.
     if (wd / "script.json").exists():
         src = wd
-        wd = gapp._script_work_dir(video_title or user_topic)
+        wd = gapp._script_work_dir(video_title or user_topic, ss["name"])
         gapp.logger.info("Story divide: %s already has scenes — forking to %s", src, wd)
         # A song film's approved song travels with the fork — it IS the film —
         # and so do its kept versions, so the fork can still put the original
@@ -3104,6 +3111,7 @@ def _do_story_divide(body: DivideStoryBody) -> dict:
     except Exception as e:  # surface a clean message to the client
         raise HTTPException(500, f"Story division failed: {str(e).splitlines()[0][:300]}")
 
+    wd = _move_idle_library_job(wd, gapp._library_job_category(wd), style_name=ss["name"])
     if fmt == "song":
         # A song film: stamp the performance flag onto every silent scene (it
         # rides scene metadata through the editor and every re-render). The
@@ -3187,9 +3195,10 @@ def _do_story_divide(body: DivideStoryBody) -> dict:
         format=fmt,
         auto_critic=body.auto_critic,
     )
-    return _persist_generated_script(gen_body, cfg, ss, user_topic,
-                                     scenes, music_desc, style, characters,
-                                     work_dir=wd, scene_plan=story.get("scene_plan"))
+    result = _persist_generated_script(gen_body, cfg, ss, user_topic,
+                                       scenes, music_desc, style, characters,
+                                       work_dir=wd, scene_plan=story.get("scene_plan"))
+    return result, gen_body.queue_item_id
 
 
 def _run_story_generate_task(task_id: str, body: "GenerateScriptBody") -> None:
@@ -3450,7 +3459,7 @@ def song_draft(body: SongDraftBody) -> dict:
     source = news_monitor.source_for(body.idea_id, body.queue_item_id, ss["name"])
     topic = news_monitor.topic_with_sources(topic, source)
     display_topic = title.splitlines()[0][:80]
-    wd = gapp._script_work_dir(title) if source else None
+    wd = gapp._script_work_dir(title, ss["name"]) if source else None
     if wd is not None:
         news_monitor.attach_source(wd, source)
     # The lead singer is cast BEFORE the song is written: the track is sung
@@ -3470,7 +3479,7 @@ def song_draft(body: SongDraftBody) -> dict:
                 singer_note=singer_desc)
     except Exception as e:
         raise HTTPException(500, f"Song writing failed: {str(e).splitlines()[0][:300]}")
-    wd = wd or gapp._script_work_dir(title)
+    wd = wd or gapp._script_work_dir(title, ss["name"])
     song.update({"voice": (body.voice or "").strip(), "seconds": secs,
                  "title": title, "style_name": ss["name"], "singer": singer,
                  "created_at": time.time()})
@@ -3542,7 +3551,7 @@ def _import_song_file(wd: Path, data: str, filename: str) -> dict:
                  "uploaded_from": name, "updated_at": time.time()})
     _write_song(wd, song)
     return {"ok": True, "duration": dur,
-            "song_url": f"/api/file?path={track}&t={int(time.time())}",
+            "song_url": _file_url(track, int(time.time())),
             **{k: music_history.history(wd).get(k) for k in ("versions", "selected")}}
 
 
@@ -3588,7 +3597,7 @@ def song_import(body: SongImportBody) -> dict:
         raise HTTPException(400, "Enter a video title for the film.")
     cfg = gapp.load_config()
     ss = gapp.style_settings(cfg, body.style_name)
-    wd = gapp._script_work_dir(title)
+    wd = gapp._script_work_dir(title, ss["name"])
     topic = (body.topic or "").strip() or title
     # An uploaded track's vocals are already baked in, but the film still needs
     # a lead singer for the VISUALS — cast one so the story shows a consistent
@@ -3825,7 +3834,7 @@ def _do_song_generate(wd: Path, add_seconds: float = 0.0, *,
     data.pop("suno_voice_id", None)
     _write_song(wd, data)
     return {"ok": True, "duration": dur, "extended": extended,
-            "song_url": f"/api/file?path={final}&t={int(time.time())}"}
+            "song_url": _file_url(final, int(time.time()))}
 
 
 def _run_song_generate_task(task_id: str, wd: Path, add_seconds: float = 0.0,
@@ -3933,7 +3942,7 @@ def _do_song_extend(wd: Path, seconds: float) -> dict:
     data.update({"duration": dur, "updated_at": time.time()})
     _write_song(wd, data)
     return {"ok": True, "duration": dur,
-            "song_url": f"/api/file?path={track}&t={int(time.time())}",
+            "song_url": _file_url(track, int(time.time())),
             **{k: music_history.history(wd).get(k) for k in ("versions", "selected")}}
 
 
@@ -4084,7 +4093,7 @@ def _convert_song_locked(wd: Path, voice: str, *, track_op: bool = True) -> dict
     dur = _get_duration(track)
     return {"ok": True, "duration": dur, "sung_as": voice,
             "svc_engine": engine, "svc_engine_label": svc.ENGINE_LABELS[engine],
-            "song_url": f"/api/file?path={track}&t={int(time.time())}"}
+            "song_url": _file_url(track, int(time.time()))}
 
 
 def _run_song_convert_task(task_id: str, wd: Path, voice: str) -> None:
@@ -4162,7 +4171,7 @@ def get_job_song(job_id: str) -> dict:
             # The generated track's real length (else the asked-for length) —
             # what the clip-length control divides into scenes.
             "duration": float(data.get("duration") or data.get("seconds") or 0),
-            "song_url": (f"/api/file?path={track}&t={int(track.stat().st_mtime)}"
+            "song_url": (_file_url(track, int(track.stat().st_mtime))
                          if track.exists() else ""),
             "versions": hist.get("versions", []),
             "selected": hist.get("selected"),
@@ -4226,7 +4235,7 @@ def select_song_version(job_id: str, body: dict) -> dict:
         raise HTTPException(404, str(e)[:200])
     sung_as = _stamp_song_voice(wd, vid)
     return {"ok": True, "sung_as": sung_as,
-            "song_url": f"/api/file?path={track}&t={int(time.time())}",
+            "song_url": _file_url(track, int(time.time())),
             **{k: music_history.history(wd).get(k) for k in ("versions", "selected")}}
 
 
@@ -4255,7 +4264,7 @@ def _do_suno_import(wd: Path, clip_id: str) -> dict:
             _write_song(wd, data)
         track = wd / "background_music.wav"
         return {"ok": True, "duration": _get_duration(track), "imported_count": 1,
-                "song_url": f"/api/file?path={track}&t={int(time.time())}",
+                "song_url": _file_url(track, int(time.time())),
                 "suno_takes": list_suno_takes(wd), **hist}
 
 
@@ -4310,7 +4319,7 @@ def delete_song_version(job_id: str, body: dict) -> dict:
     sung_as = _stamp_song_voice(wd, hist["selected"]) if hist.get("selected") else ""
     track = wd / "background_music.wav"
     return {"ok": True, "sung_as": sung_as,
-            "song_url": (f"/api/file?path={track}&t={int(time.time())}"
+            "song_url": (_file_url(track, int(time.time()))
                          if track.exists() else ""),
             **{k: hist.get(k) for k in ("versions", "selected")}}
 
@@ -5173,7 +5182,7 @@ def _cast_member(wd: Path, cfg: dict, style_name: str, name: str) -> dict:
             return {"id": c.get("id", ""), "name": name,
                     "description": c.get("description", ""),
                     "voice": c.get("voice", ""), "has_image": has_image,
-                    "image_url": (f"/api/file?path={img}&t={int(img.stat().st_mtime)}"
+                    "image_url": (_file_url(img, int(img.stat().st_mtime))
                                   if has_image else ""),
                     "scope": "catalogue", "editable": False}
     return {"id": "", "name": name, "description": "", "voice": "",
@@ -5209,7 +5218,7 @@ def _assets_payload(cfg: dict) -> dict:
         img = gapp._asset_image_path(a.get("ref_image"))
         has = bool(img and img.exists() and img.stat().st_size > 0)
         out.append({**a, "has_image": has,
-                    "image_url": (f"/api/file?path={img}&t={int(img.stat().st_mtime)}"
+                    "image_url": (_file_url(img, int(img.stat().st_mtime))
                                   if has else "")})
     return {"ok": True, "assets": out}
 
@@ -5277,10 +5286,10 @@ def _visual_to_json(wd: Path, v: dict) -> dict:
     aud = gapp._script_visual_image_path(wd, v.get("source_audio"))
     has_audio = bool(aud and aud.exists() and aud.stat().st_size > 0)
     return {**v, "has_image": has_image,
-            "image_url": (f"/api/file?path={img}&t={int(img.stat().st_mtime)}"
+            "image_url": (_file_url(img, int(img.stat().st_mtime))
                           if has_image else ""),
             "has_audio": has_audio,
-            "audio_url": (f"/api/file?path={aud}&t={int(aud.stat().st_mtime)}"
+            "audio_url": (_file_url(aud, int(aud.stat().st_mtime))
                           if has_audio else "")}
 
 
@@ -5304,7 +5313,7 @@ def _visuals_ok(wd: Path) -> dict:
             "character": "", "ref_image": "", "source_audio": "",
             "scenes": [], "enabled": True, "readonly": True,
             "has_image": False, "image_url": "", "has_audio": True,
-            "audio_url": f"/api/file?path={track}&t={int(track.stat().st_mtime)}",
+            "audio_url": _file_url(track, int(track.stat().st_mtime)),
         })
     taken = {(v.get("name") or "").strip().lower() for v in own}
     used, has_acted = _film_reference_usage(wd)
@@ -5333,7 +5342,7 @@ def _visuals_ok(wd: Path) -> dict:
                 "character": a.get("character", ""),
                 "scenes": [], "enabled": a.get("enabled", True),
                 "has_image": has,
-                "image_url": f"/api/file?path={img}&t={int(img.stat().st_mtime)}" if has else "",
+                "image_url": _file_url(img, int(img.stat().st_mtime)) if has else "",
                 "scope": "catalogue",
             })
     except Exception:
@@ -5553,8 +5562,7 @@ def load_performance_script(work_dir: str = Query("")) -> dict:
                 style_note=(row.get("style") or ss.get("visual_style") or ""),
                 picture_names=refs["pictures"],
                 audio_names=[a["name"] for a in refs["audios"]]),
-            "pictures": [{**p, "image_url": (f"/api/file?path={p['path']}"
-                                             f"&t={int(Path(p['path']).stat().st_mtime)}"
+            "pictures": [{**p, "image_url": (_file_url(p["path"], int(Path(p["path"]).stat().st_mtime))
                                              if p.get("path") and Path(p["path"]).exists() else "")}
                          for p in refs["pictures"]],
             "audios": refs["audios"],
@@ -5575,7 +5583,7 @@ def load_performance_script(work_dir: str = Query("")) -> dict:
             # The film's song, when it has one — each singing take pins its
             # own window of this file, so the screen can play exactly the
             # slice a take was generated against.
-            "song_url": (f"/api/file?path={track}&t={int(track.stat().st_mtime)}"
+            "song_url": (_file_url(track, int(track.stat().st_mtime))
                          if track.exists() and (wd / "song.json").exists() else ""),
             "scenes": scenes}
 
@@ -5597,8 +5605,12 @@ def duplicate_script(body: DuplicateScriptBody) -> dict:
     the copy re-renders against the SAME track its scenes are timed to. Returns
     the same payload as /scripts/load, so the duplicate opens straight in the
     Script editor for review."""
+    with _reassemble_lock(Path(body.work_dir)):
+        return _duplicate_script_locked(body, gapp._resolve_library_path(Path(body.work_dir)))
+
+
+def _duplicate_script_locked(body: DuplicateScriptBody, src: Path) -> dict:
     import shutil
-    src = Path(body.work_dir)
     if not _safe_under(src, gapp.OUTPUT_DIR):
         raise HTTPException(400, "Script path is outside the output folder.")
     scenes_list = _read_script_scenes(src)
@@ -5607,8 +5619,12 @@ def duplicate_script(body: DuplicateScriptBody) -> dict:
     src_title, style, music_desc, style_name, create_brief = _script_source_meta(
         job_id_from_work_dir(src), fallback_title)
     title = (body.title or "").strip() or src_title
+    # Registration prefers the copied draft brief. Older imports may only have
+    # a render profile on disk and no corresponding durable job.
+    create_brief = {**create_brief, **_read_create_brief(src)}
+    style_name = create_brief.get("style_name") or style_name or gapp._library_style_name(src)
 
-    new_wd = gapp._script_work_dir(title)
+    new_wd = gapp._script_work_dir(title, style_name)
     gapp._persist_script_snapshot(new_wd, scenes_list)
     # Carry cached scene first-frames over so the render reuses them, plus the
     # description/cover so the editor's Cover tab is pre-filled. Best-effort —
@@ -5746,6 +5762,11 @@ def _restyle_script(wd: Path, *, style_name: str, style: str,
     scene previews and first frames, the cover, and — when *repaint_cast* —
     the per-script cast portraits (the next render paints fresh ones). All of
     them stay in their version histories. Returns the Script-editor payload."""
+    with _reassemble_lock(wd):
+        return _restyle_script_locked(gapp._resolve_library_path(wd), style_name, style, repaint_cast)
+
+
+def _restyle_script_locked(wd: Path, style_name: str, style: str, repaint_cast: bool) -> dict:
     job_id = job_id_from_work_dir(wd)
     cfg = gapp.load_config()
     ss = gapp.style_settings(cfg, style_name)
@@ -5801,6 +5822,13 @@ def _restyle_script(wd: Path, *, style_name: str, style: str,
                          for r in items if isinstance(r, dict)}
         if any(not music_prompts.get(r["id"]) for r in music_rows):
             raise HTTPException(502, "Restyle did not return every music shot. No images were changed.")
+    moved = _move_idle_library_job(wd, gapp._library_job_category(wd), style_name=new_style_name)
+    if moved != wd:
+        # Relocation updates absolute asset paths in the script and render settings.
+        wd = moved
+        rows = _read_script_scenes(wd)
+        jc_path = wd / "job_config.json"
+        jc = _film_job_config(wd)
     retired: list[str] = []
     for row in rows:
         if not isinstance(row, dict):
@@ -7758,25 +7786,24 @@ def _start_generation_locked(body: GenerateBody, work_dir: Path) -> dict:
             raise HTTPException(400, "The script does not belong to this project folder.")
         if not store.scene_count(job_id):
             raise HTTPException(400, "No scene data available. Generate the script again.")
+        cfg = gapp.load_config()
+        # Style profile: explicit render override, then the script's stamped
+        # profile, then the current default. File the job under the same style
+        # that determines its render settings.
+        style_name = (body.style_name or "").strip()
+        if not style_name:
+            try:
+                style_name = json.loads(_row_to_dict(job_row).get("config_json") or "{}").get("style_name", "")
+            except (ValueError, TypeError, AttributeError):
+                style_name = ""
+        ss = gapp.style_settings(cfg, style_name)
         category = gapp._library_job_category(work_dir)
         if category not in ("archived", "approved"):
             category = "rendering"
-        work_dir = _move_idle_library_job(work_dir, category)
+        work_dir = _move_idle_library_job(work_dir, category, style_name=ss["name"])
         scene_rows = store.scene_rows(job_id)
     finally:
         store.close()
-
-    cfg = gapp.load_config()
-    # Style profile: explicit request → stamped on the job at script time →
-    # default style. Its settings fill anything the request leaves blank and
-    # supply the render quality + audio mix for this job.
-    style_name = (body.style_name or "").strip()
-    if not style_name and job_row is not None:
-        try:
-            style_name = json.loads(_row_to_dict(job_row).get("config_json") or "{}").get("style_name", "")
-        except Exception:
-            style_name = ""
-    ss = gapp.style_settings(cfg, style_name)
 
     voice_name = body.voice
     if not voice_name or voice_name == gapp.F5TTS_DEFAULT_OPTION:
@@ -8987,7 +9014,7 @@ def _run_remix_narrator(task_id: str, wd: Path, voice: str) -> None:
         _maybe_apply_title_cards(wd, final_path)
         _film_tasks[task_id] = {
             "status": "done",
-            "final_url": f"/api/file?path={final_path}&t={int(time.time())}",
+            "final_url": _file_url(final_path, int(time.time())),
             "voice": voice_name,
             "scene_count": len(scene_finals),
         }
@@ -9105,7 +9132,7 @@ def _run_localize_film(task_id: str, wd: Path, lang: str) -> None:
 
         _film_tasks[task_id] = {
             "status": "done",
-            "final_url": f"/api/file?path={final_path}&t={int(time.time())}",
+            "final_url": _file_url(final_path, int(time.time())),
             "video_history": history,
             "lang": lang,
             "scene_count": scene_count,
@@ -9341,7 +9368,7 @@ def _run_localize_edit(task_id: str, wd: Path, lang: str, changed: dict[int, str
 
         _film_tasks[task_id] = {
             "status": "done",
-            "final_url": f"/api/file?path={final_path}&t={int(time.time())}",
+            "final_url": _file_url(final_path, int(time.time())),
             "video_history": history,
             "lang": lang,
         }
@@ -9400,7 +9427,7 @@ def localize_scripts(work_dir: str = Query(...)) -> dict:
             "lang": lang,
             "name": LANGUAGES[lang],
             "scenes": scenes,
-            "audio_url": f"/api/file?path={audio}" if audio.exists() else "",
+            "audio_url": _file_url(audio) if audio.exists() else "",
         })
     return {
         "original_lang": orig,
@@ -9643,7 +9670,7 @@ def localize_audio(body: LocalizeAudioBody) -> dict:
         out = _build_dubbed_audio(wd, lang)
     except Exception as e:
         raise HTTPException(500, f"Dubbed audio build failed: {str(e).splitlines()[0][:200]}")
-    return {"ok": True, "audio_url": f"/api/file?path={out}&t={int(time.time())}"}
+    return {"ok": True, "audio_url": _file_url(out, int(time.time()))}
 
 
 class SongRealignBody(BaseModel):
@@ -9939,7 +9966,7 @@ def _run_music_regen(task_id: str, wd: Path, music_desc: str,
         _maybe_apply_title_cards(wd, final_path)
         _film_tasks[task_id] = {
             "status": "done",
-            "final_url": f"/api/file?path={final_path}&t={int(time.time())}",
+            "final_url": _file_url(final_path, int(time.time())),
             "music_history": music_history.history(wd),
         }
     except Exception as e:
@@ -10065,7 +10092,7 @@ def _run_song_revoice(task_id: str, wd: Path, voice: str) -> None:
             final_path = _remux_with_current_music(wd)
             _film_tasks[task_id] = {
                 "status": "done",
-                "final_url": f"/api/file?path={final_path}&t={int(time.time())}",
+                "final_url": _file_url(final_path, int(time.time())),
                 "sung_as": result.get("sung_as", voice),
                 "music_history": music_history.history(wd),
             }
@@ -10160,7 +10187,7 @@ def select_music(body: MusicSelectBody) -> dict:
         raise HTTPException(500, message or "Re-mux failed.")
     return {
         "ok": True,
-        "final_url": f"/api/file?path={final_path}&t={int(time.time())}",
+        "final_url": _file_url(final_path, int(time.time())),
         "sung_as": sung_as,
         "music_history": music_history.history(wd),
     }
@@ -10259,7 +10286,7 @@ def _run_final_video_upscale(task_id: str, wd: Path, target_name: str, upscale_m
         final_video_history.record(wd, final_path, label=label, lang=cur_lang, kind="upscale")
         _film_tasks[task_id] = {
             "status": "done",
-            "final_url": f"/api/file?path={final_path}&t={int(time.time())}",
+            "final_url": _file_url(final_path, int(time.time())),
             "video_history": final_video_history.history(wd),
         }
     except Exception as e:
@@ -10756,7 +10783,7 @@ def _run_first_frame_cover(task_id: str, wd: Path, seconds=None) -> None:
                                    lang=cur_lang, kind="cover")
         _film_tasks[task_id] = {
             "status": "done",
-            "final_url": f"/api/file?path={final_path}&t={int(time.time())}",
+            "final_url": _file_url(final_path, int(time.time())),
             "video_history": final_video_history.history(wd),
         }
     except Exception as e:
@@ -11056,7 +11083,7 @@ def _run_title_cards(task_id: str, wd: Path, cfg: dict) -> None:
                                    lang=cur_lang, kind="titles")
         _film_tasks[task_id] = {
             "status": "done",
-            "final_url": f"/api/file?path={final_path}&t={int(time.time())}",
+            "final_url": _file_url(final_path, int(time.time())),
             "video_history": final_video_history.history(wd),
             "title_cards_applied": True,
             "head": rec["head"], "tail": rec["tail"],
@@ -11214,7 +11241,7 @@ def select_remix_video(body: RemixVideoSelectBody) -> dict:
         raise HTTPException(404, str(e))
     return {
         "ok": True,
-        "final_url": f"/api/file?path={final_path}&t={int(time.time())}",
+        "final_url": _file_url(final_path, int(time.time())),
         "video_history": final_video_history.history(wd),
     }
 
@@ -13469,7 +13496,7 @@ def yt_cover_status(task_id: str = Query(...)) -> dict:
     if t.status == "succeeded":
         cover = Path(t.result.get("path", "")) if t.result else None
         if cover and cover.exists() and cover.stat().st_size > 1000:
-            result["cover_url"] = f"/api/file?path={cover}&t={int(time.time())}"
+            result["cover_url"] = _file_url(cover, int(time.time()))
             result["history"] = image_history.cover_history(cover.parent)
     if t.error:
         result["error"] = t.error[:200]
@@ -13556,7 +13583,7 @@ def inpaint_cover(body: CoverInpaintBody) -> dict:
     if target is bg:
         apply_cover_typography(wd, _cover_typography_for(wd), _video_title_for(wd))
     hist = image_history.cover_record(wd, cover)
-    return {"ok": True, "cover_url": f"/api/file?path={cover}&t={int(time.time())}", "history": hist}
+    return {"ok": True, "cover_url": _file_url(cover, int(time.time())), "history": hist}
 
 
 class CoverSelectBody(BaseModel):
@@ -13574,7 +13601,7 @@ def select_cover(body: CoverSelectBody) -> dict:
         cover = image_history.cover_select(wd, int(body.version_id))
     except (ValueError, FileNotFoundError) as e:
         raise HTTPException(404, str(e))
-    return {"ok": True, "cover_url": f"/api/file?path={cover}&t={int(time.time())}",
+    return {"ok": True, "cover_url": _file_url(cover, int(time.time())),
             "history": image_history.cover_history(wd)}
 
 
@@ -13647,7 +13674,7 @@ def save_cover_phrase(body: CoverPhraseBody) -> dict:
     return {
         "ok": True,
         "retexted": retexted,
-        "cover_url": f"/api/file?path={wd / 'cover.png'}&t={int(time.time())}" if retexted else "",
+        "cover_url": _file_url(wd / 'cover.png', int(time.time())) if retexted else "",
         "cover_phrase": cover_phrase_for(wd, title, typo["accent"]),
         "cover_phrase_default": default_cover_phrase(title, typo["accent"]),
     }
@@ -13671,7 +13698,7 @@ def cover_retext(body: CoverRetextBody) -> dict:
     if apply_cover_typography(wd, _cover_typography_for(wd), _video_title_for(wd)) is None:
         raise HTTPException(500, "Re-text failed — the background image is unreadable.")
     return {"ok": True,
-            "cover_url": f"/api/file?path={wd / 'cover.png'}&t={int(time.time())}"}
+            "cover_url": _file_url(wd / 'cover.png', int(time.time()))}
 
 
 class CoverTypographyPreviewBody(BaseModel):
@@ -15975,9 +16002,9 @@ def _film_scene_files(work_dir: Path, sid: int) -> dict:
         # Whether the take on screen is one H3 can still be continued from
         # (an acted scene, shot with its context saved, not since replaced).
         "can_continue": has_final and scene_context.continuable(work_dir, sid, final),
-        "narration_url": f"/api/file?path={narration}" if has_nar else "",
-        "video_url": f"/api/file?path={video_file}&t={video_mtime}" if video_file else "",
-        "preview_url": f"/api/file?path={preview_img}&t={preview_mtime}" if preview_img else "",
+        "narration_url": _file_url(narration) if has_nar else "",
+        "video_url": _file_url(video_file, video_mtime) if video_file else "",
+        "preview_url": _file_url(preview_img, preview_mtime) if preview_img else "",
     }
 
 
@@ -16593,10 +16620,10 @@ _REASSEMBLE_QUIET_S = 300  # parts must stop changing this long before a sweep
 _curated_skips: dict = {}
 
 
-def _move_idle_library_job(wd: Path, category: str, *, flags=None) -> Path:
+def _move_idle_library_job(wd: Path, category: str, *, flags=None, style_name=None) -> Path:
     """Called under the film lock, before changing the metadata or queue approval."""
-    if wd.parent == gapp.OUTPUT_DIR / category:
-        return gapp._move_library_job(wd, category, flags=flags) if flags else wd
+    if wd == gapp._library_job_destination(wd, category, style_name=style_name):
+        return gapp._move_library_job(wd, category, flags=flags, style_name=style_name) if flags else wd
     with _op_lock:
         active = any(op.get("work_dir") == str(wd) for op in _current_ops.values())
     meta = gapp._read_json(wd / "job.json") if (wd / "job.json").is_file() else {}
@@ -16604,7 +16631,7 @@ def _move_idle_library_job(wd: Path, category: str, *, flags=None) -> Path:
                                          and gapp._process_running(meta.get("pid"))):
         raise HTTPException(409, "Wait for this film's current operation to finish before moving it.")
     try:
-        moved = gapp._move_library_job(wd, category, flags=flags)
+        moved = gapp._move_library_job(wd, category, flags=flags, style_name=style_name)
     except FileExistsError as exc:
         raise HTTPException(409, f"The destination already exists: {exc.filename or exc}") from exc
     # The migration rebased activity_log.json. Keep the in-process history
@@ -16944,7 +16971,7 @@ def _run_image_rerender(task_id: str, wd: Path, sid: int, jc: dict, row: dict,
             image_history.record(wd, sid, preview)
 
         preview_mtime = int(preview.stat().st_mtime) if preview.exists() else int(time.time())
-        preview_url = f"/api/file?path={preview}&t={preview_mtime}" if preview.exists() else ""
+        preview_url = _file_url(preview, preview_mtime) if preview.exists() else ""
         if complete:
             _film_tasks[task_id] = {"status": "done", "preview_url": preview_url}
     except Exception as e:
@@ -19309,6 +19336,51 @@ _last_comment_fetch = 0.0
 _automation_started = False
 
 
+_filed_style_topology = None
+_pending_style_refiles: set[Path] = set()
+
+
+def _sync_style_folders(cfg: dict) -> None:
+    """Refile previously organized projects after a style's ancestry changes."""
+    global _filed_style_topology, _pending_style_refiles
+    topology = tuple(sorted((s["name"], s.get("parent") or "") for s in cfg.get("styles", [])))
+    root = gapp.OUTPUT_DIR
+    candidates = (list(gapp.video_library.iter_jobs(root))
+                  if topology != _filed_style_topology else _pending_style_refiles)
+    pending = set()
+    for wd in candidates:
+        try:
+            stage = gapp.video_library.stage_for(root, wd)
+            if not stage or wd.parent == root / stage or not wd.is_dir():
+                continue  # Legacy layouts are explicitly migrated by the organizer.
+            name = gapp._library_style_name(wd)
+            if not name:
+                # A new draft can appear before its style is saved. Unrecognized
+                # directories also have no saved style and must stay where they are.
+                pending.add(wd)
+                continue
+            if wd == gapp._library_job_destination(wd, stage, style_name=name, cfg=cfg):
+                continue
+            lock = _reassemble_lock(wd)
+            if not lock.acquire(blocking=False):
+                pending.add(wd)
+                continue
+            try:
+                # A concurrent approval/archive may already have refiled this job.
+                if wd.is_dir():
+                    _move_idle_library_job(wd, stage)
+            finally:
+                lock.release()
+        except HTTPException as exc:
+            pending.add(wd)
+            if exc.status_code != 409:
+                gapp.logger.warning("Could not update style folder for %s: %s", wd.name, exc.detail)
+        except Exception:
+            pending.add(wd)
+            gapp.logger.exception("Could not update style folder for %s", wd.name)
+    _filed_style_topology, _pending_style_refiles = topology, pending
+
+
 def _automation_loop():
     last_full = 0.0
     was_running = False
@@ -19325,6 +19397,10 @@ def _automation_loop():
             continue
         if due:
             last_full = time.time()
+            try:
+                _sync_style_folders(gapp.load_config())
+            except Exception:
+                gapp.logger.exception("Could not check video library style folders")
             # Always cache descriptions for completed jobs — independent of
             # automation flags and browser connections.
             try:
