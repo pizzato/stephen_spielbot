@@ -82,9 +82,10 @@ link straight to the live post.
     folder and the final video file keep their original names, so published links, deep
     links and the durable job record are untouched.
 
-Archived films stay on disk untouched — they just leave the default view, the Home
-screen's recent list, and the auto-publish sweep (a film already queued for publishing
-keeps its queue entry). Unarchive at any time from the **Archived** filter.
+Archiving moves the film into `~/videos/archived/` and hides it from the default
+view, the Home screen's recent list, and the auto-publish sweep. A film already
+queued for publishing keeps its queue entry. Choose **Unarchive** in the
+**Archived** filter to return the film to its current stage.
 
 !!! note "New version vs re-render"
     **New version** duplicates into a *new* work folder, and so does
@@ -95,8 +96,20 @@ keeps its queue entry). Unarchive at any time from the **Archived** filter.
 
 ## Where the files are
 
-Work directories live at `~/videos/<slug>-<timestamp>/`. The published final is
-`~/videos/<name>.mp4` — a sweep keeps it in step when a film's parts change, once that
+Spielbot keeps each film's work directory and its final MP4 together under `~/videos/`.
+
+| Folder | What you will find |
+|---|---|
+| `scripts/` | Drafts and queued scripts waiting for their first render |
+| `rendering/` | Films that have started rendering, including paused and failed renders. Finished films stay here until approved or archived |
+| `approved/` | Films approved for publishing |
+| `archived/` | Archived films, including ones previously approved for publishing |
+
+For example, `~/videos/approved/my-film-20261129-143000/` contains the project files
+and `~/videos/approved/my-film-20261129-143000.mp4` is its final cut.
+Links to the film in Spielbot keep working as it moves between folders.
+
+A sweep keeps the final in step when a film's parts change, once that
 film's parts have been quiet for ~5 minutes and nothing is editing or publishing it. The
 sweep never touches a film whose published cut is a curated version (an upscale, a
 localization, or a hand-burnt cover) — use **Reassemble film** in
@@ -107,5 +120,26 @@ To reclaim disk space without deleting the film, open **Edit → Film →
 removes working scene videos, duplicate renders, older visual versions and caches
 while keeping the final, scripts, captions, music, narration and reusable images.
 Manual cleanup is per video; automatic cleanup is configured per style in
-[Settings](settings.md#automatic-working-file-cleanup), after approval or a successful upload. Archiving a film only hides it; it does not clean
-up its files.
+[Settings](settings.md#automatic-working-file-cleanup), after approval or a successful upload.
+Archiving preserves the film's working files.
+
+### Organize an existing library
+
+To move projects from the older flat layout, run the following in the repository
+with the controller's Python environment active. The first command previews the
+destinations. The second moves each recognized project and its matching final MP4.
+
+```bash
+python scripts/organize_video_library.py
+python scripts/organize_video_library.py --apply
+```
+
+Use `--leave NAME` to keep a project at its current location during that run.
+Give its folder basename and repeat the option for additional projects.
+
+```bash
+python scripts/organize_video_library.py --apply --leave my-film-20261129-143000
+```
+
+Loose files with no matching project stay in place. The organizer skips active
+renders. Run it again when they finish to move those projects too.

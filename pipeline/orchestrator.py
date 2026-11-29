@@ -75,7 +75,16 @@ def json_loads(value: str | None) -> dict[str, Any]:
 
 def job_id_from_work_dir(work_dir: Path | str) -> str:
     """Return a stable compact job id for a work directory."""
-    resolved = str(Path(work_dir).expanduser().resolve())
+    from pipeline.video_library import STAGES
+
+    path = Path(work_dir).expanduser().resolve()
+    # Preserve legacy identifiers and task dependencies as the project changes stage.
+    # The CLI also accepts external work folders, including ones named "scripts".
+    root = path.parent.parent
+    if path.parent.name in STAGES and (root == (Path.home() / "videos").resolve()
+                                       or all((root / stage).is_dir() for stage in STAGES)):
+        path = root / path.name
+    resolved = str(path)
     digest = hashlib.sha1(resolved.encode("utf-8")).hexdigest()[:16]
     return f"job_{digest}"
 
@@ -1295,6 +1304,7 @@ class DurableStore:
         p = Path(path)
         size = p.stat().st_size if p.exists() else None
         digest = _file_checksum(p) if checksum and p.exists() else None
+        # Retain the original identifier when a library move changed the path.
         artifact_id = hashlib.sha1(f"{job_id}:{task_id_value}:{kind}:{p}".encode("utf-8")).hexdigest()
         with self._lock:
             self._conn.execute(
@@ -1303,7 +1313,11 @@ class DurableStore:
                     id, job_id, task_id, kind, path, checksum, size_bytes,
                     duration_seconds, width, height, metadata_json, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (
+                    COALESCE((SELECT id FROM artifacts
+                              WHERE job_id=? AND task_id IS ? AND kind=? AND path=?), ?),
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                )
                 ON CONFLICT(id) DO UPDATE SET
                     checksum=excluded.checksum,
                     size_bytes=excluded.size_bytes,
@@ -1314,7 +1328,7 @@ class DurableStore:
                     created_at=excluded.created_at
                 """,
                 (
-                    artifact_id,
+                    job_id, task_id_value, kind, str(p), artifact_id,
                     job_id,
                     task_id_value,
                     kind,

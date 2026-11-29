@@ -32,6 +32,7 @@ class FilmMetaTests(unittest.TestCase):
         self.output_dir.mkdir()
         for p in (
             mock.patch.object(app, "OUTPUT_DIR", self.output_dir),
+            mock.patch.object(app, "CONFIG_FILE", self.output_dir.parent / "config.yaml"),
             mock.patch.object(app, "load_config", return_value=dict(CFG)),
             mock.patch.object(backend.pq, "item_by_work_dir", return_value=None),
         ):
@@ -52,8 +53,18 @@ class FilmMetaTests(unittest.TestCase):
 
     def test_star_and_archive_persist_in_job_config(self):
         wd = self._film("kids-film")
+        final = wd.parent / f"{wd.name}.mp4"
+        final.write_bytes(b"movie")
         backend.set_film_meta(backend.FilmMetaBody(work_dir=str(wd), starred=True))
-        backend.set_film_meta(backend.FilmMetaBody(work_dir=str(wd), archived=True))
+        archived = backend.set_film_meta(backend.FilmMetaBody(work_dir=str(wd), archived=True))
+        legacy_path = wd
+        wd = Path(archived["work_dir"])
+        self.assertEqual(wd, self.output_dir / "archived" / legacy_path.name)
+        self.assertFalse(legacy_path.exists())
+        self.assertFalse(final.exists())
+        moved_final = wd.parent / final.name
+        self.assertEqual(moved_final.read_bytes(), b"movie")
+        self.assertEqual(Path(backend.serve_file(str(final)).path), moved_final)
         jc = json.loads((wd / "job_config.json").read_text())
         self.assertTrue(jc["starred"])
         self.assertTrue(jc["archived"])
@@ -61,11 +72,39 @@ class FilmMetaTests(unittest.TestCase):
         self.assertTrue(film["starred"])
         self.assertTrue(film["archived"])
         # And back off again.
-        backend.set_film_meta(backend.FilmMetaBody(
-            work_dir=str(wd), starred=False, archived=False))
+        restored = backend.set_film_meta(backend.FilmMetaBody(
+            work_dir=str(legacy_path), starred=False, archived=False))
+        wd = Path(restored["work_dir"])
+        self.assertEqual(wd, self.output_dir / "rendering" / legacy_path.name)
         film = self._listed(wd)
         self.assertFalse(film["starred"])
         self.assertFalse(film["archived"])
+
+    def test_archive_takes_precedence_over_approval_and_restores_it(self):
+        wd = self._film("approved-film")
+        (wd / "job_config.json").write_text(json.dumps({"publish_approved": True}))
+        for archived, category in ((True, "archived"), (False, "approved")):
+            result = backend.set_film_meta(backend.FilmMetaBody(work_dir=str(wd), archived=archived))
+            self.assertEqual(Path(result["work_dir"]), self.output_dir / category / wd.name)
+
+    def test_busy_film_cannot_move(self):
+        wd = self._film("busy")
+        with mock.patch.object(backend, "_film_edit_busy", return_value=True):
+            with self.assertRaises(HTTPException) as caught:
+                backend.set_film_meta(backend.FilmMetaBody(work_dir=str(wd), archived=True))
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertTrue(wd.exists())
+        self.assertFalse((wd / "job_config.json").exists())
+
+    def test_category_and_nested_assets_are_never_deletion_targets(self):
+        wd = self.output_dir / "archived" / "film"
+        nested = wd / "localize"
+        nested.mkdir(parents=True)
+        for path in (wd.parent, nested):
+            for endpoint in (backend.delete_job, backend.delete_film):
+                with self.assertRaises(HTTPException):
+                    endpoint(backend.JobActionBody(work_dir=str(path)))
+        self.assertTrue(nested.is_dir())
 
     def test_title_defaults_to_folder_label(self):
         wd = self._film("kids-film-20260101-120000")
@@ -102,9 +141,7 @@ class FilmMetaTests(unittest.TestCase):
         wd = self._film("kids-film")
         (wd / "job.json").write_text(json.dumps({"status": "done"}))
         targets = ({"enabled": True}, {"enabled": False})
-        with mock.patch.object(app, "_list_recent_jobs",
-                               return_value=[("Kids Film", str(wd))]), \
-             mock.patch.object(backend, "_publish_targets_for_job",
+        with mock.patch.object(backend, "_publish_targets_for_job",
                                return_value=targets), \
              mock.patch.object(backend.pq, "add_item", return_value=True) as add:
             backend.set_film_meta(backend.FilmMetaBody(work_dir=str(wd), archived=True))

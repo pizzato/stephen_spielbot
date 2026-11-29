@@ -244,7 +244,7 @@ and **Generate on Suno** selects Suno for that request.
 
 | Path | What it holds |
 |---|---|
-| `~/videos/` | Work directories (one per film) and the published `{name}.mp4` finals |
+| `~/videos/` | Film work directories and final MP4s, grouped by stage under `scripts/`, `rendering/`, `approved/`, and `archived/`. See [Films](manual/films.md#where-the-files-are). |
 | `~/.config/video-generator/client_secrets.json` | Google OAuth client for [YouTube](youtube_setup.md) |
 | `~/.config/video-generator/*_token.json` | Per-channel YouTube and X tokens |
 | `~/.config/video-generator/prompts.yaml` | Your [prompt overrides](manual/prompts.md) — sparse, merged over the packaged baseline |

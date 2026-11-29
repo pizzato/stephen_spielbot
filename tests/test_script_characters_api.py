@@ -47,7 +47,8 @@ class ScriptCharacterApiTests(unittest.TestCase):
     def _make_job(self, characters, image_prompt="Caesar stands."):
         scene = Scene(id=1, title="T", image_prompt=image_prompt, video_prompt="v", narration="n")
         with stub_script([scene], characters), \
-             mock.patch.object(backend, "_describe_in_background"):
+             mock.patch.object(backend, "_describe_in_background"), \
+             mock.patch.object(backend, "_portraits_in_background"):
             res = backend._do_script_generate(backend.GenerateScriptBody(
                 topic="Julius Caesar", n_scenes=1, style_name="Hero"))
         return res
@@ -196,10 +197,10 @@ class ScriptCharacterApiTests(unittest.TestCase):
                                side_effect=lambda *a, **k: painted.append(a)), \
              mock.patch.object(backend.DurableStore, "ensure_generation_plan"), \
              mock.patch.object(gapp, "_launch_generation_job", return_value={}):
-            backend.start_generation(backend.GenerateBody(
+            started = backend.start_generation(backend.GenerateBody(
                 job_id=job["job_id"], work_dir=job["work_dir"], n_scenes=1, style_name="Hero"))
         self.assertEqual(painted, [])
-        self.assertEqual(preview.read_bytes(), b"png")
+        self.assertEqual((Path(started["work_dir"]) / preview.name).read_bytes(), b"png")
 
     def test_render_skips_prebuild_without_characters(self):
         job = self._make_job([])  # abstract topic — no recurring characters

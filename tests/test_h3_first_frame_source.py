@@ -1,5 +1,6 @@
 """H3 Image scene openings: inherited settings, durable routing and references."""
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -45,7 +46,8 @@ class FirstFrameSourceSettingsTests(TempConfigCase):
         finally:
             store.close()
         with mock.patch.object(app, '_launch_generation_job', return_value={}):
-            backend.start_generation(backend.GenerateBody(job_id=jid, work_dir=str(wd), video_title='H3 source'))
+            started = backend.start_generation(backend.GenerateBody(job_id=jid, work_dir=str(wd), video_title='H3 source'))
+        wd = Path(started["work_dir"])
         jc = json.loads((wd / 'job_config.json').read_text())
         self.assertEqual(jc['first_frame_source'], 'h3')
         self.assertEqual(jc['h3_image_size'], '4k')

@@ -29,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import app as gapp  # noqa: E402
+from pipeline.video_library import iter_jobs  # noqa: E402
 
 
 def repair(wd: Path, compound_map: dict[str, str], current_names: set[str], dry_run: bool) -> str:
@@ -53,8 +54,7 @@ def main(argv: list[str]) -> int:
     dry_run = "--dry-run" in argv
     dirs = [Path(a) for a in argv if a != "--dry-run"]
     if not dirs:
-        dirs = [p for p in gapp.OUTPUT_DIR.iterdir()
-                if p.is_dir() and (p / "job_config.json").exists()]
+        dirs = [p for p in iter_jobs(gapp.OUTPUT_DIR) if (p / "job_config.json").exists()]
 
     cfg = gapp.load_config()
     styles = [s for s in (cfg.get("styles") or []) if isinstance(s, dict)]

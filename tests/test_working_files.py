@@ -35,12 +35,19 @@ def film(tmp_path, monkeypatch):
                  "captions.srt", "script.json", "notes.txt", "unknown/large.mp4"):
         put(wd / name)
     monkeypatch.setattr(app, "OUTPUT_DIR", root)
+    monkeypatch.setattr(app, "CONFIG_FILE", tmp_path / "config.yaml")
     monkeypatch.setattr(pq, "PUBLISH_QUEUE_PATH", tmp_path / "publish_queue.json")
     monkeypatch.setattr(backend, "_film_tasks", {})
     monkeypatch.setattr(backend, "_film_task_meta", {})
     monkeypatch.setattr(backend, "_upload_tasks", {})
     monkeypatch.setattr(backend, "_x_post_tasks", {})
     return wd, final
+
+
+def mark_approved(wd):
+    config = backend._film_job_config(wd)
+    config.update(publish_approved=True, publish_approved_at=1)
+    backend._write_film_job_config(wd, config)
 
 
 def add_cache(wd):
@@ -199,7 +206,7 @@ def test_automatic_waits_for_milestone_survives_restart_and_runs_once(film, poli
     app.load_config()["styles"][0]["working_files_cleanup"] = policy
     assert cache.exists()
     if policy == "after_approval":
-        backend._record_publish_approval(wd, True)
+        mark_approved(wd)
     else:
         app._write_job_meta(wd, youtube_video_id="uploaded", youtube_published_at=123)
     backend._sweep_working_files()  # only persisted state is needed
@@ -226,7 +233,7 @@ def test_enabling_after_existing_upload_runs_now(film, platform):
 def test_busy_film_defers_cleanup_and_retries(film, busy):
     wd, _ = film
     cache = add_cache(wd)
-    backend._record_publish_approval(wd, True)
+    mark_approved(wd)
     if busy == "render":
         app._write_job_meta(wd, status="running")
     elif busy == "edit":
@@ -277,7 +284,7 @@ def test_turning_off_pending_cleanup_preserves_files(film):
     cache = add_cache(wd)
     for policy in ("after_approval", "off"):
         app.load_config()["styles"][0]["working_files_cleanup"] = policy
-    backend._record_publish_approval(wd, True)
+    mark_approved(wd)
     backend._sweep_working_files()
     assert cache.exists()
 
@@ -286,7 +293,7 @@ def test_legacy_video_preferences_and_other_styles_never_enable_cleanup(film):
     wd, _ = film
     cache = add_cache(wd)
     backend._save_working_files_state(wd, {"policy": "after_approval"})
-    backend._record_publish_approval(wd, True)
+    mark_approved(wd)
     cfg = app.load_config()
     cfg["styles"].append({"name": "Other", "working_files_cleanup": "after_approval"})
     cfg["default_style"] = "Other"
@@ -371,10 +378,11 @@ def test_publish_approval_hook_cleans_only_when_approved(film, monkeypatch):
     entry = pq.add_item(str(wd), title="Film")
     monkeypatch.setattr(backend, "_ensure_publish_entry", lambda p: entry)
     app.load_config()["styles"][0]["working_files_cleanup"] = "after_approval"
-    backend.publish_approve(backend.PublishApproveBody(work_dir=str(wd), approved=False))
-    assert cache.exists()
-    backend.publish_approve(backend.PublishApproveBody(work_dir=str(wd), approved=True))
-    assert not cache.exists()
+    relative_cache = cache.relative_to(wd)
+    first = backend.publish_approve(backend.PublishApproveBody(work_dir=str(wd), approved=False))
+    assert (Path(first["work_dir"]) / relative_cache).exists()
+    approved = backend.publish_approve(backend.PublishApproveBody(work_dir=str(wd), approved=True))
+    assert not (Path(approved["work_dir"]) / relative_cache).exists()
 
 
 @pytest.mark.parametrize("succeeds", [False, True])

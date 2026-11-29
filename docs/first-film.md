@@ -103,7 +103,8 @@ changes nothing. **Activity** shows everything the studio is doing across all fi
 ## 5. Watch it
 
 When the render finishes, the film appears in [Films](manual/films.md) and the final file
-lands at `~/videos/<name>.mp4`.
+lands at `~/videos/rendering/<name>.mp4`. It moves with the project when you
+[approve or archive the film](manual/films.md#where-the-files-are).
 
 Click the card to open [Edit film](manual/edit-film.md) and play it.
 

@@ -393,9 +393,10 @@ class StartGenerationStyleTests(TempConfigCase):
     def test_job_config_carries_the_jobs_style(self):
         job_id, work_dir = self._seed()
         with mock.patch.object(app, "_launch_generation_job", return_value={}):
-            backend.start_generation(backend.GenerateBody(
+            started = backend.start_generation(backend.GenerateBody(
                 job_id=job_id, work_dir=str(work_dir), video_title="Styled job",
             ))
+        work_dir = Path(started["work_dir"])
         jc = json.loads((work_dir / "job_config.json").read_text())
         self.assertEqual(jc["style_name"], "B")
         self.assertFalse(jc["video_metadata_enabled"])
@@ -417,10 +418,11 @@ class StartGenerationStyleTests(TempConfigCase):
     def test_explicit_style_name_overrides_stored_one(self):
         job_id, work_dir = self._seed()
         with mock.patch.object(app, "_launch_generation_job", return_value={}):
-            backend.start_generation(backend.GenerateBody(
+            started = backend.start_generation(backend.GenerateBody(
                 job_id=job_id, work_dir=str(work_dir), video_title="Styled job",
                 style_name="A",
             ))
+        work_dir = Path(started["work_dir"])
         jc = json.loads((work_dir / "job_config.json").read_text())
         self.assertEqual(jc["style_name"], "A")
         self.assertEqual(jc["music_vol"], 11)
@@ -428,10 +430,11 @@ class StartGenerationStyleTests(TempConfigCase):
     def test_no_style_render_keeps_default_mix_but_imposes_nothing(self):
         job_id, work_dir = self._seed()
         with mock.patch.object(app, "_launch_generation_job", return_value={}):
-            backend.start_generation(backend.GenerateBody(
+            started = backend.start_generation(backend.GenerateBody(
                 job_id=job_id, work_dir=str(work_dir), video_title="Styled job",
                 style_name=app.NO_STYLE,
             ))
+        work_dir = Path(started["work_dir"])
         jc = json.loads((work_dir / "job_config.json").read_text())
         self.assertEqual(jc["style_name"], app.NO_STYLE)
         self.assertEqual(jc["music_vol"], 11)        # default style A's mix
@@ -462,18 +465,20 @@ class StartGenerationStyleTests(TempConfigCase):
     def test_job_config_carries_the_styles_video_negative(self):
         job_id, work_dir = self._seed_with_negative("blurry, watermark, logo")
         with mock.patch.object(app, "_launch_generation_job", return_value={}):
-            backend.start_generation(backend.GenerateBody(
+            started = backend.start_generation(backend.GenerateBody(
                 job_id=job_id, work_dir=str(work_dir), video_title="Neg job",
             ))
+        work_dir = Path(started["work_dir"])
         jc = json.loads((work_dir / "job_config.json").read_text())
         self.assertEqual(jc["video_negative_prompt"], "blurry, watermark, logo")
 
     def test_blank_video_negative_falls_back_to_builtin_default(self):
         job_id, work_dir = self._seed_with_negative("")   # style B leaves it blank
         with mock.patch.object(app, "_launch_generation_job", return_value={}):
-            backend.start_generation(backend.GenerateBody(
+            started = backend.start_generation(backend.GenerateBody(
                 job_id=job_id, work_dir=str(work_dir), video_title="Neg job",
             ))
+        work_dir = Path(started["work_dir"])
         jc = json.loads((work_dir / "job_config.json").read_text())
         self.assertEqual(jc["video_negative_prompt"], backend.llm.NEGATIVE_PROMPT)
 

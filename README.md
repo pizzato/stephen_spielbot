@@ -79,6 +79,10 @@ cadence, comment fetching / AI replies / community engagement, a predictive
 engagement model, and optional per-style video attribution metadata and C2PA
 "AI-generated" content credentials on published videos.
 
+Spielbot organizes the [video library](docs/manual/films.md#where-the-files-are)
+under `~/videos/` into `scripts/`, `rendering/`, `approved/`, and `archived/`.
+Each finished film's MP4 sits alongside its project folder.
+
 ## Quick start
 
 **Controller** (runs the web app): Python 3.11+, Node.js 20+, FFmpeg, and a local

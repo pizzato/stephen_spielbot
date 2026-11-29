@@ -565,6 +565,7 @@ is on every view.
 ## Approving
 
 **2. Approve → queue** sends the script to the [Queue](queue.md) ready to render.
+Its files stay in `~/videos/scripts/` until the first render starts.
 
 If you got here from a queued request, the button reads **2. Save to queue slot** instead —
 it keeps that item's position and lets it render straight from this script.
