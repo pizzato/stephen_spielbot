@@ -195,6 +195,14 @@ class SunoBackendTests(unittest.TestCase):
         self.assertEqual(call.call_args_list[1].args[1]['cursor'], 'next')
         self.assertEqual(call.call_args_list[-1].args[1]['collection'], 'loved')
 
+    def test_film_editor_exposes_saved_lead_singer_for_suno(self):
+        path = self.wd / 'song.json'
+        data = json.loads(path.read_text())
+        self.assertEqual(backend._remix_song_info(self.wd)['singer'], '')
+        data.update(singer='Nora', sung_as='Other voice')
+        path.write_text(json.dumps(data))
+        self.assertEqual(backend._remix_song_info(self.wd)['singer'], 'Nora')
+
     def test_postrender_suno_regen_previews_without_remux_or_worker(self):
         (self.wd / 'combined.mp4').write_bytes(b'video')
         options = backend.SunoGenerationOptions(voice_id='voice-two', duration=45, controls={'style_influence': 0})

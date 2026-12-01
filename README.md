@@ -34,9 +34,11 @@ on Suno** in the Song tab or film editor to review the song, pick a saved Suno
 Voice, and set duration, Max Mode and other generation controls. If Suno needs
 you to sign in again, choose **Sign in to Suno** in the dialog to keep your edits.
 You can also manage the connection under [Settings → Infrastructure → Music models](docs/manual/settings.md#music-models).
-The dialog starts with your song and any model or voice defaults from **Styles →
-Narrator & audio**. Spielbot files both takes in Suno's **Stephen Spielbot** workspace
-and the film's Style playlist. Importing a new take gives that song a thumbs-up in Suno. Automatic music
+If a saved Suno Voice has the same name as the song’s lead singer, the dialog
+selects it for you. Otherwise it uses the voice default from **Styles →
+Narrator & audio**, where you can also set the model. Spielbot files both takes
+in Suno's **Stephen Spielbot** workspace and the film's Style playlist.
+Importing a new take gives that song a thumbs-up in Suno. Automatic music
 generation, including scoring during rendering, always uses MiniMax Music 3; imported
 soundtracks are reused. Suno uses account generation
 and download entitlements, with usage rights subject to Suno's terms and your plan.

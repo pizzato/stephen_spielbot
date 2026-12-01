@@ -3236,7 +3236,7 @@ export default function Settings({ meta, setMeta, leaveGuardRef, go }) {
                 <ParentVal k="suno_model" />
                 {!sunoAccount?.connected && <div className="field__hint">Sign in to Suno under Infrastructure → Music models before generating.</div>}
               </Field>
-              <Field label="Suno singing voice (optional)" hint="Prefills the voice picker in the Generate on Suno dialog. Library voice conversion is selected separately below.">
+              <Field label="Suno singing voice (optional)" hint="Used when no Suno voice matches the lead singer’s name. You can change the voice in the Generate on Suno dialog.">
                 <select className="select" value={eff.suno_voice_id || ''} onChange={(e) => setStyleField('suno_voice_id', e.target.value)}>
                   <option value="">The model’s own vocalist</option>
                   {eff.suno_voice_id && !(sunoVoices?.voices || []).some((voice) => voice.id === eff.suno_voice_id) && (

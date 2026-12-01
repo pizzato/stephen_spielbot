@@ -8687,6 +8687,7 @@ def _remix_song_info(wd: Path) -> dict | None:
         return None
     return {"lyrics": str(data.get("lyrics") or ""),
             "caption": str(data.get("caption") or ""),
+            "singer": str(data.get("singer") or ""),
             "sung_as": str(data.get("sung_as") or ""),
             **_song_svc_info(wd, data=data),
             "job_id": job_id_from_work_dir(wd)}

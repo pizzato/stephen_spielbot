@@ -578,9 +578,10 @@ Suno notes:
   from a Suno MCP connection in Codex; Spielbot keeps its own authorization.
 - Optional **Suno model** and **Suno singing voice** preferences are available per
   style under **Narrator & audio**, without selecting a default music provider.
-  They prefill the **Generate on Suno** dialog and can be overridden for each request. Blank selections use
-  the account's default model and the model's own vocalist. The voice picker lists
-  voices already available in Suno; create or clone voices in Suno itself.
+  In **Generate on Suno**, a voice with the same name as the song’s lead singer
+  takes precedence over the style’s voice. Without either, the model supplies the
+  vocalist. A blank model selection uses the account default. You can change both
+  selections for each request. Create or clone voices in Suno itself.
 - **Generate on Suno** opens the [generation settings](manual/script.md#song).
   The dialog prefills a shorter, editable Sound when the music prompt exceeds
   1,000 characters.

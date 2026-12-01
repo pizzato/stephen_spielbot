@@ -48,14 +48,14 @@ function Slider({ label, value, onChange, disabled, choices }) {
   )
 }
 
-function SunoDialog({ defaults, caption, lyrics, previous, onClose, onGenerate }) {
+function SunoDialog({ defaults, caption, lyrics, singer, previous, onClose, onGenerate }) {
   const ref = useRef(null)
   const bodyRef = useRef(null)
   const headingId = useId()
   const suggestedDuration = Math.round(defaults.duration)
   const shortenedSound = caption.trim().length > SOUND_LIMIT
-  const [form, setForm] = useState(() => previous || ({
-    ...defaults, caption: sunoSound(caption), lyrics,
+  const [settings, setSettings] = useState(() => previous || ({
+    title: defaults.title, model: defaults.model, caption: sunoSound(caption), lyrics,
     durationMode: suggestedDuration >= 15 && suggestedDuration <= 360 ? 'custom' : 'auto',
     duration: suggestedDuration >= 15 && suggestedDuration <= 360 ? suggestedDuration : 60,
     max_mode: false, vocal_gender: '', negative_style: '',
@@ -66,7 +66,7 @@ function SunoDialog({ defaults, caption, lyrics, previous, onClose, onGenerate }
   const [checking, setChecking] = useState(false)
   const connected = !!account?.connected
   const hasVocals = !!lyrics.trim()
-  const set = (key, value) => setForm((f) => ({ ...f, [key]: value }))
+  const set = (key, value) => setSettings((f) => ({ ...f, [key]: value }))
   const change = (key) => (e) => set(key, e.target.value)
 
   useEffect(() => {
@@ -97,6 +97,9 @@ function SunoDialog({ defaults, caption, lyrics, previous, onClose, onGenerate }
 
   const models = account?.allowed_models || []
   const voices = voiceList?.voices || []
+  const singerName = singer.trim().toLowerCase()
+  const singerVoice = singerName && voices.find((voice) => voice.name.trim().toLowerCase() === singerName)
+  const form = { ...settings, voice_id: settings.voice_id ?? singerVoice?.id ?? defaults.voice_id }
   const unknownModel = form.model && !models.includes(form.model)
   const unknownVoice = form.voice_id && !voices.some((voice) => voice.id === form.voice_id)
   const advanced = !!account?.advanced_controls
@@ -239,19 +242,19 @@ function SunoDialog({ defaults, caption, lyrics, previous, onClose, onGenerate }
   )
 }
 
-export default function SunoGeneration({ defaults, caption = '', lyrics = defaults?.lyrics || '', busy, disabled, onGenerate }) {
+export default function SunoGeneration({ defaults, caption = '', lyrics = defaults?.lyrics || '', singer = '', busy, disabled, onGenerate }) {
   const [open, setOpen] = useState(false)
   const [retry, setRetry] = useState(null)
-  const previous = retry?.caption === caption && retry?.lyrics === lyrics ? retry.form : null
+  const previous = retry?.caption === caption && retry.lyrics === lyrics && retry.singer === singer ? retry.form : null
   return (
     <>
       <Button icon="music" disabled={disabled || !defaults} onClick={() => setOpen(true)}>
         {busy ? 'Generating on Suno…' : 'Generate on Suno'}
       </Button>
-      {open && <SunoDialog defaults={defaults} caption={caption} lyrics={lyrics} previous={previous}
+      {open && <SunoDialog defaults={defaults} caption={caption} lyrics={lyrics} singer={singer} previous={previous}
         onClose={() => setOpen(false)} onGenerate={async (options, form) => {
           setOpen(false)
-          setRetry(await onGenerate(options) === false ? { caption, lyrics, form } : null)
+          setRetry(await onGenerate(options) === false ? { caption, lyrics, singer, form } : null)
         }} />}
     </>
   )
