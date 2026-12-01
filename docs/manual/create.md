@@ -176,9 +176,9 @@ Music videos only. Where the film's song comes from:
 ## Singing voice
 
 Music videos only. Who sings the film: the vocalist is described to the music model from
-this voice's gender, age and tone. This library selection describes the vocalist;
-the **Generate on Suno** dialog in the [Song tab](script.md#song) lets you choose a
-voice from your Suno account when generating.
+this voice's gender, age and tone. In the [Song tab](script.md#song),
+**Generate on Suno** selects a Suno Voice with the same name as the **Lead singer**
+when one is available. You can choose another voice for that request.
 Left on **Automatically choose the singer**, news videos
 prefer their main available news character; other videos use the style's cast or let
 the songwriter define a vocalist when no cast is available. You

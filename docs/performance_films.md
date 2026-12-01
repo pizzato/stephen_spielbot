@@ -211,8 +211,9 @@ the downloaded take.
 
 **Whose voice sings?** The library **Singing voice** selection *describes* the vocalist
 at generation time (below). The **Generate on Suno** dialog has a **Suno singing voice**
-picker for your own and liked voices in the connected Suno account. Create voices
-in Suno itself. The
+picker for your own and liked voices in the connected Suno account. It selects a
+voice with the same name as the **Lead singer** when available. You can change
+the selection for each request. Create voices in Suno itself. The
 song panel's **"Sing this as [voice]"** step clones the voice's timbre into the existing
 performance. **SoulX-Singer SVC** is the default; choose **Seed-VC** under
 [Settings → Styles → Narrator & audio → Singing voice conversion](manual/settings.md#narrator-audio)
@@ -281,7 +282,8 @@ restart audible, so keep song films short.
 **Generate on Suno** in the Song tab or film editor to sign in if prompted,
 choose a voice and configure that request.
 The dialog prefills a shorter, editable Sound for prompts over 1,000 characters.
-Optional per-style model and voice defaults prefill the dialog. **Generate two takes**
+The style supplies the default model and the fallback voice when there is no
+lead-singer match. **Generate two takes**
 files both songs in Suno's **Stephen Spielbot** workspace and the film's Style playlist.
 Repeat after a batch completes to add two more previews.
 **Play on Suno** opens each song to listen. **Use this take** downloads and gives

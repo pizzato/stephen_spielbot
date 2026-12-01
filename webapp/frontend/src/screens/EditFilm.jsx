@@ -2516,6 +2516,7 @@ function FilmTab({ workDir, go, meta, filmTitle, onTitleChange, onScenesChanged,
           <div className="mt-24 row center gap-10 row--wrap">
             <Button variant="primary" icon="wand-magic-sparkles" disabled={anyBusy} onClick={() => regenMusic()}>{musicGenerationEngine === 'minimax-music3' ? 'Generating with MiniMax…' : data?.song ? 'Sing it again' : 'Regenerate music'}</Button>
             <SunoGeneration key={workDir} defaults={data.suno_defaults} caption={musicDesc}
+              singer={data.song?.singer}
               busy={musicGenerationEngine === 'suno'} disabled={anyBusy}
               onGenerate={(options) => regenMusic('suno', options)} />
             {data?.song && (

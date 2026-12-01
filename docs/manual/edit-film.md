@@ -399,8 +399,9 @@ The expanded caption is kept for later takes. Voice and accent instructions stil
 need a listening check; see the [Song tab](script.md#song).
 
 **Generate on Suno** opens the same [Suno settings](script.md#song) as the Song tab,
-with the film's current Sound and lyrics and the style's model and voice defaults.
-Choose a saved Suno Voice and adjust the generation controls before creating two
+with the film's current Sound and lyrics and the style's model. A Suno Voice with
+the same name as the film’s lead singer takes precedence over the style’s voice.
+You can change the voice and adjust the generation controls before creating two
 previews. Both are filed as described under [Background music](#background-music).
 **Use this take** downloads and likes your choice in Suno and updates the film. **Sing it as**
 converts the existing take to a Spielbot library voice.

@@ -429,13 +429,13 @@ scoring during rendering. An already imported soundtrack is reused. Suno require
 short Sound descriptions into a detailed structured caption before generating a
 fresh take. It caps a track at 6 minutes and carries its own community licence.
 
-**Suno model** and **Suno singing voice** are optional defaults, both inherited by
-child styles. The **Generate on Suno** dialog starts with these values and lets you
-override them for that request. The model list follows the connected
-account; **Account default** lets
-Suno choose. The voice list contains voices already available in that Suno account,
-subject to its plan and entitlements; leave it on **The model’s own vocalist** to
-generate without a selected Suno voice. Create or clone voices in Suno itself.
+**Suno model** and **Suno singing voice** are optional defaults inherited by child
+styles. **Generate on Suno** selects a voice from the connected account if its name
+matches the song’s **Lead singer**. Otherwise it uses the style’s singing voice,
+or the model’s own vocalist when the style has no voice set. You can change either
+selection for the request. **Account default** lets Suno choose the model.
+The voices you can select depend on your Suno plan and entitlements. Create or
+clone voices in Suno itself.
 These voices control Suno generation, independently of Spielbot's library voice
 descriptions and the separate conversion engine below.
 

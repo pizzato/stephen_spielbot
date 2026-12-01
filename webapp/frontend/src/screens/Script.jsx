@@ -1739,6 +1739,7 @@ export default function Script({ job, setJob, meta, onGenerate, go }) {
                 </Button>
                 <SunoGeneration key={job.work_dir} defaults={song.suno_defaults}
                   caption={(songDraft ?? song).caption || ''} lyrics={(songDraft ?? song).lyrics || ''}
+                  singer={(songDraft ?? song).singer}
                   busy={busy === 'song-gen-suno'}
                   disabled={!!busy || !(songDraft ?? song).lyrics?.trim()}
                   onGenerate={(options) => generateSongTrack(0, 'suno', options)} />

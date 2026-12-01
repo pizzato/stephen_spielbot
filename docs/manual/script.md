@@ -126,14 +126,17 @@ the format does to the render.
   so either side of a re-voicing can be
   [put back after the render](edit-film.md#a-song-films-song) too.
 - **Suno settings** — **Generate on Suno** opens a dialog with the title, current
-  Sound and lyrics, requested duration, and the style's model and voice defaults.
+  Sound and lyrics, requested duration, and the style's model. If one of your own
+  or liked Suno Voices has the same name as the **Lead singer**, the dialog selects
+  it. Otherwise it uses the style’s Suno voice, or **Model’s own vocalist** if none
+  is set. You can change the voice for this request.
   If the connection expires, choose **Sign in to Suno** in the dialog and finish
   authorizing in your browser. The dialog keeps your edits and enables **Generate
   two takes** once you're connected and your settings are valid.
   If Sound exceeds 1,000 characters, the dialog prefills a shorter, editable
   version. With the model's own vocalist, the Song tab includes the vocalist
   description when space allows.
-  Choose from your own and liked Suno Voices. The dialog also offers Vocal gender,
+  The dialog also offers Vocal gender,
   Auto or Custom duration (15–360 seconds), Max Mode, Weirdness, Style influence,
   Variety and Exclude styles. A selected Suno Voice supplies its own vocal gender
   and unlocks Audio influence on eligible plans. Max Mode uses extra credits.
