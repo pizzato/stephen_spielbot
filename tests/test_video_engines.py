@@ -27,6 +27,17 @@ class VideoEngineRegistryTests(unittest.TestCase):
         for key in ("unet", "clip", "video_vae", "audio_vae"):
             self.assertIn(eng[key], files)
 
+    def test_h3_video_engines_use_probe_and_install_the_int8_vae(self):
+        filename = "minimax_h3_video_vae_int8_convrot.safetensors"
+        for key, engine in engines.VIDEO_ENGINES.items():
+            if engine["family"] == "minimax":
+                with self.subTest(key=key):
+                    self.assertEqual(engine["video_vae"], filename)
+                    self.assertIn(("VAELoader", "vae_name", filename), engine["extra_probes"])
+                    self.assertIn(("Comfy-Org/MiniMax-H3", f"vae/{filename}", "models/vae"),
+                                  [(m["repo"], m["remote"], m["dir"]) for m in engine["models"]])
+                    self.assertGreaterEqual(engine["min_comfyui"], (0, 31, 0))
+
     def test_resolve_video_minimax_turbo(self):
         eng = engines.resolve_video({}, "minimax-h3-turbo")
         self.assertEqual(eng["family"], "minimax")
@@ -248,5 +259,3 @@ class W4A8EngineTests(unittest.TestCase):
         # Below 0.31.0 the render succeeds and returns BLACK frames.
         self.assertEqual(engines.resolve_reference({}, "minimax-h3-ref-w4a8")["min_comfyui"],
                          (0, 31, 0))
-        for key in ("minimax-h3-ref", "minimax-h3-ref-turbo"):
-            self.assertIsNone(engines.resolve_reference({}, key).get("min_comfyui"))

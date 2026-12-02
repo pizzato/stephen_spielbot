@@ -693,7 +693,8 @@ engine at 4.4 — the "over-sharpened" look is the distillation, not the step
 count, and w4a8 avoids it at turbo's wall clock. Download them from
 **Settings → Infrastructure → Acted-scene models** (none are part of the bulk
 install — MiniMax H3's license restricts where it may be used, so installing
-is an explicit per-engine choice); see [models](models.md).
+is an explicit per-engine choice). All four use the same INT8 video decoder.
+See [video models](models.md#video-engines-per-style) for installation and decoder timings.
 
 `minimax-h3-ref-turbo-lx2v` was measured separately, on one 14 s two-speaker
 acted scene at one seed (704×1280, 345 frames): **19.6 min against w4a8's 40.2**,

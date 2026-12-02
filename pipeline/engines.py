@@ -409,7 +409,16 @@ def public_list(commercial_only: bool = False) -> list[dict]:
 # IC-LoRA pixel upscale, which render outside this registry). ltx25 is part of
 # the bulk install and downloadable per worker from Settings; the H3 engines
 # download on demand only. Engines need the worker's ComfyUI to register their
-# nodes (``requires_node`` — ComfyUI ≥ v0.30.0 for H3, ≥ v0.32.0 for LTX 2.5).
+# nodes and support their checkpoint formats.
+_H3_VIDEO_VAE = "minimax_h3_video_vae_int8_convrot.safetensors"
+_H3_VIDEO_VAE_PROBE = ("VAELoader", "vae_name", _H3_VIDEO_VAE)
+_H3_VIDEO_VAE_SETTINGS = {
+    "video_vae": _H3_VIDEO_VAE,
+    "extra_probes": [_H3_VIDEO_VAE_PROBE],
+    "min_comfyui": (0, 31, 0),  # native INT8 ConvRot video VAE loading
+    "too_old_note": "the INT8 H3 video VAE requires newer loader support",
+}
+
 VIDEO_ENGINES: dict[str, dict] = {
     "ltx25": {
         "key": "ltx25",
@@ -482,11 +491,10 @@ VIDEO_ENGINES: dict[str, dict] = {
         # GB10-class workers; renderers extend the lease to this before starting.
         "lease_seconds": 14400,
         # ComfyUI-blessed consumer stack (~40 GB): pruned INT8 unet + NVFP4 AWQ
-        # Qwen3-VL 32B encoder + the two VAEs, exactly as in the official
-        # video_minimax_h3_i2v template. Swap filenames here to change variant.
+        # Qwen3-VL 32B encoder + INT8 video VAE and FP32 audio VAE.
         "unet": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
         "clip": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
-        "video_vae": "minimax_h3_video_vae_fp16.safetensors",
+        **_H3_VIDEO_VAE_SETTINGS,
         "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
         "requires_node": "MiniMaxH3ImageToVideo",
         "probe": ("UNETLoader", "unet_name", "minimax_h3_fl2va_pruned_int8_convrot.safetensors"),
@@ -498,7 +506,7 @@ VIDEO_ENGINES: dict[str, dict] = {
                    "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
                    "models/text_encoders"),
             _model("Comfy-Org/MiniMax-H3",
-                   "vae/minimax_h3_video_vae_fp16.safetensors", "models/vae"),
+                   f"vae/{_H3_VIDEO_VAE}", "models/vae"),
             _model("Comfy-Org/MiniMax-H3",
                    "vae/minimax_h3_audio_vae_fp32.safetensors", "models/vae"),
         ],
@@ -526,7 +534,7 @@ VIDEO_ENGINES: dict[str, dict] = {
         # with minimax-h3.
         "unet": "minimax_h3_fl2va_int8_convrot.safetensors",
         "clip": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
-        "video_vae": "minimax_h3_video_vae_fp16.safetensors",
+        **_H3_VIDEO_VAE_SETTINGS,
         "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
         "lora": "minimax_h3_turbo_4step_ckpt500.safetensors",
         "lora_strength": 1.0,   # as published; see comfyui._lora_strength
@@ -543,7 +551,7 @@ VIDEO_ENGINES: dict[str, dict] = {
                    "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
                    "models/text_encoders"),
             _model("Comfy-Org/MiniMax-H3",
-                   "vae/minimax_h3_video_vae_fp16.safetensors", "models/vae"),
+                   f"vae/{_H3_VIDEO_VAE}", "models/vae"),
             _model("Comfy-Org/MiniMax-H3",
                    "vae/minimax_h3_audio_vae_fp32.safetensors", "models/vae"),
             _model("larryvrh/MiniMax-H3-Turbo-Lora",
@@ -568,7 +576,7 @@ VIDEO_ENGINES: dict[str, dict] = {
         "lease_seconds": 14400,
         "unet": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
         "clip": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
-        "video_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
+        "video_vae": _H3_VIDEO_VAE,
         "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
         "adapter": "pi_h3_2step_dwd_adapter_int8_convrot.safetensors",
         "requires_node": "Load LakonLab Adapter",
@@ -579,7 +587,7 @@ VIDEO_ENGINES: dict[str, dict] = {
         "probe": ("UNETLoader", "unet_name", "minimax_h3_fl2va_pruned_int8_convrot.safetensors"),
         "extra_probes": [
             ("CLIPLoader", "clip_name", "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"),
-            ("VAELoader", "vae_name", "minimax_h3_video_vae_int8_convrot.safetensors"),
+            _H3_VIDEO_VAE_PROBE,
             ("VAELoader", "vae_name", "minimax_h3_audio_vae_fp32.safetensors"),
             ("Load LakonLab Adapter", "adapter_name", "pi_h3_2step_dwd_adapter_int8_convrot.safetensors"),
         ],
@@ -591,7 +599,7 @@ VIDEO_ENGINES: dict[str, dict] = {
                    "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
                    "models/text_encoders"),
             _model("Comfy-Org/MiniMax-H3",
-                   "vae/minimax_h3_video_vae_int8_convrot.safetensors", "models/vae"),
+                   f"vae/{_H3_VIDEO_VAE}", "models/vae"),
             _model("Comfy-Org/MiniMax-H3",
                    "vae/minimax_h3_audio_vae_fp32.safetensors", "models/vae"),
             _model("Lakonik/pi-H3", "pi_h3_2step_dwd_adapter_int8_convrot.safetensors",
@@ -624,7 +632,7 @@ VIDEO_ENGINES: dict[str, dict] = {
         # 704×1280 (warm ≈ cold), so prefer the turbo entry below.
         "unet": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
         "clip": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
-        "video_vae": "minimax_h3_video_vae_fp16.safetensors",
+        **_H3_VIDEO_VAE_SETTINGS,
         "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
         "requires_node": "MiniMaxH3ReferenceToVideo",
         "probe": ("UNETLoader", "unet_name",
@@ -637,7 +645,7 @@ VIDEO_ENGINES: dict[str, dict] = {
                    "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
                    "models/text_encoders"),
             _model("Comfy-Org/MiniMax-H3",
-                   "vae/minimax_h3_video_vae_fp16.safetensors", "models/vae"),
+                   f"vae/{_H3_VIDEO_VAE}", "models/vae"),
             _model("Comfy-Org/MiniMax-H3",
                    "vae/minimax_h3_audio_vae_fp32.safetensors", "models/vae"),
         ],
@@ -663,7 +671,7 @@ VIDEO_ENGINES: dict[str, dict] = {
         # and adaln_proj is exactly what the LoRA adapts.
         "unet": "minimax_h3_ref2va_int8_convrot.safetensors",
         "clip": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
-        "video_vae": "minimax_h3_video_vae_fp16.safetensors",
+        **_H3_VIDEO_VAE_SETTINGS,
         "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
         "lora": "minimax_h3_turbo_4step_ckpt500.safetensors",
         "lora_strength": 1.0,   # as published; see comfyui._lora_strength
@@ -677,7 +685,7 @@ VIDEO_ENGINES: dict[str, dict] = {
                    "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
                    "models/text_encoders"),
             _model("Comfy-Org/MiniMax-H3",
-                   "vae/minimax_h3_video_vae_fp16.safetensors", "models/vae"),
+                   f"vae/{_H3_VIDEO_VAE}", "models/vae"),
             _model("Comfy-Org/MiniMax-H3",
                    "vae/minimax_h3_audio_vae_fp32.safetensors", "models/vae"),
             _model("larryvrh/MiniMax-H3-Turbo-Lora",
@@ -716,7 +724,7 @@ VIDEO_ENGINES: dict[str, dict] = {
         # full checkpoint and that is what the measurement above used.
         "unet": "minimax_h3_ref2va_int8_convrot.safetensors",
         "clip": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
-        "video_vae": "minimax_h3_video_vae_fp16.safetensors",
+        **_H3_VIDEO_VAE_SETTINGS,
         "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
         # DERIVED from the downloaded file, not downloaded under this name:
         # LightX2V ship generic-ComfyUI keys (diffusion_model.blocks.N…) while
@@ -741,7 +749,7 @@ VIDEO_ENGINES: dict[str, dict] = {
                    "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
                    "models/text_encoders"),
             _model("Comfy-Org/MiniMax-H3",
-                   "vae/minimax_h3_video_vae_fp16.safetensors", "models/vae"),
+                   f"vae/{_H3_VIDEO_VAE}", "models/vae"),
             _model("Comfy-Org/MiniMax-H3",
                    "vae/minimax_h3_audio_vae_fp32.safetensors", "models/vae"),
             _model("lightx2v/Minimax-h3-Turbo",
@@ -770,13 +778,13 @@ VIDEO_ENGINES: dict[str, dict] = {
         "lease_seconds": 14400,
         "unet": "minimax_h3_ref2va_pruned_w4a8_mixed.safetensors",
         "clip": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
-        "video_vae": "minimax_h3_video_vae_fp16.safetensors",
+        **_H3_VIDEO_VAE_SETTINGS,
         "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
         "requires_node": "MiniMaxH3ReferenceToVideo",
         # 4-bit weights need loader support landed in ComfyUI 0.31.0. On an
         # older worker the render SUCCEEDS and returns black frames, so this is
         # a hard gate rather than a warning.
-        "min_comfyui": (0, 31, 0),
+        "too_old_note": "the W4A8 checkpoint would render black frames",
         "probe": ("UNETLoader", "unet_name",
                   "minimax_h3_ref2va_pruned_w4a8_mixed.safetensors"),
         "models": [
@@ -787,7 +795,7 @@ VIDEO_ENGINES: dict[str, dict] = {
                    "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
                    "models/text_encoders"),
             _model("Comfy-Org/MiniMax-H3",
-                   "vae/minimax_h3_video_vae_fp16.safetensors", "models/vae"),
+                   f"vae/{_H3_VIDEO_VAE}", "models/vae"),
             _model("Comfy-Org/MiniMax-H3",
                    "vae/minimax_h3_audio_vae_fp32.safetensors", "models/vae"),
         ],

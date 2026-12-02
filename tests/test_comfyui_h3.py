@@ -449,7 +449,8 @@ class EngineVersionGateTests(unittest.TestCase):
         # A worker that won't report its version is not proof of an old one.
         self._gate(())
 
-    def test_engines_without_a_floor_are_never_gated(self):
-        with mock.patch.object(comfyui, "comfyui_version", return_value=(0, 1, 0)):
+    def test_old_workers_are_refused_for_the_int8_video_vae(self):
+        with mock.patch.object(comfyui, "comfyui_version", return_value=(0, 30, 0)), \
+             self.assertRaisesRegex(RuntimeError, "INT8 H3 video VAE"):
             comfyui.check_engine_supported(
                 engines.resolve_reference({}, "minimax-h3-ref-turbo"), "http://w:8188")

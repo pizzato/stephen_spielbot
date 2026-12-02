@@ -293,7 +293,7 @@ in smaller chunks, because joining separately upscaled pieces shows at the seams
 | **Fast** | Plain ffmpeg scale |
 | **LTX latent** | The simple model upscaler (latent 2×) |
 | **LTX IC-LoRA** | The generative [Pixel Spatial Upscaler](https://huggingface.co/Lightricks/LTX-2.3-22b-IC-LoRA-Pixel-Spatial-Upscaler) |
-| **H3 latent** | The [MiniMax H3 latent upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler) — resizes inside H3's own latent space, at any factor up to 4×. Recovers real detail that **Fast** cannot (faces and edges resolve properly), at the cost of a fine cross-hatch texture on smooth areas like skin. Suits films rendered on H3; needs the H3 video VAE on the worker |
+| **H3 latent** | The [MiniMax H3 latent upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler) — resizes inside H3's own latent space, at any factor up to 4×. Recovers real detail that **Fast** cannot (faces and edges resolve properly), at the cost of a fine cross-hatch texture on smooth areas like skin. Suits films rendered on H3. The worker needs the shared [INT8 video VAE](../models.md#video-engines-per-style) |
 
 Pick a **target resolution** — only larger ones are offered — then a mode. The original
 stays available.
@@ -645,7 +645,7 @@ with no matched reference or an unreliable track also keep their original take.
 
 On the controller, run `make install-face-repair` once. The first run downloads
 the small face detector. A ComfyUI worker needs the MiniMax H3 Ref2VA Turbo
-(LightX2V) bundle, the INT8 H3 video VAE used by pi-H3, and VideoHelperSuite. The
+(LightX2V) bundle, which includes the shared INT8 video VAE, and VideoHelperSuite. The
 pass accepts constant 24, 25 or 30 fps scenes up to 360 frames. Start from an
 original take for another repair or to continue the original H3 motion.
 

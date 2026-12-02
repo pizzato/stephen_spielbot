@@ -214,6 +214,7 @@ elif is_local_host "$MODEL_SOURCE"; then
 else
     _ask_hf_token
     echo "[models] Downloading models to $MODEL_SOURCE (first worker; others rsync from it during deploy)..."
+    ssh "$MODEL_SOURCE" 'dir="$HOME/github/ComfyUI"; if [[ ! -d "$dir" ]]; then mkdir -p "$dir" && touch "$dir/.spielbot_created"; fi'
     rsync -q "$REPO_ROOT/scripts/download_models.sh" "${MODEL_SOURCE}:/tmp/spielbot_download_models.sh"
     printf -v _download_env 'INSTALL_FLUX3=%q INSTALL_QWEN_TURBO=%q INSTALL_PIH3=%q' "${INSTALL_FLUX3:-0}" "${INSTALL_QWEN_TURBO:-0}" "${INSTALL_PIH3:-0}"
     printf '%s\n' "$HF_TOKEN" | ssh "$MODEL_SOURCE" \

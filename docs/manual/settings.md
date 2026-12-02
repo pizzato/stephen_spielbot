@@ -165,8 +165,9 @@ The same list for the scene engines — LTX 2.5, pi-H3 2-step DWD, and the other
 MiniMax H3 variants — with each one's licence note. Base nodes ship with ComfyUI;
 pi-H3 also needs the piFlow and Kijai BF16 Sol-Attn extensions supplied in the
 worker image. Workers from before the BF16 attention correction need a rebuild.
-*Not installed* on a worker whose weights are present can mean its container needs a
-rebuild. See [Models → Video engines](../models.md#video-engines-per-style).
+The H3 video engines also require the shared INT8 video VAE. If a worker has
+only the older FP16 VAE, use **Download** on the engine or rerun `make install`
+to add the missing file. See [Models → Video engines](../models.md#video-engines-per-style).
 
 ### Music models
 

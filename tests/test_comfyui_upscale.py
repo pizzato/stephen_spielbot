@@ -204,7 +204,7 @@ class ComfyLtxUpscaleTests(unittest.TestCase):
             self.assertEqual(workflow["4"]["inputs"]["scale"], 2.0)
             # Encodes and decodes through H3's own video VAE.
             self.assertEqual(workflow["1"]["inputs"]["vae_name"],
-                             "minimax_h3_video_vae_fp16.safetensors")
+                             "minimax_h3_video_vae_int8_convrot.safetensors")
             self.assertEqual(workflow["3"]["class_type"], "VAEEncode")
 
     def test_h3_latent_scale_clamped_to_node_ceiling(self):
