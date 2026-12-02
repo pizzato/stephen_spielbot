@@ -77,14 +77,19 @@ syncs missing files to the other workers, and fails if a requested bundle remain
 incomplete. It does not select either engine for your styles. Turbo requires a
 separate commercial licence from Qwen for commercial use.
 
+For **MiniMax H3 video**, install the scene engine under **Settings → Infrastructure
+→ Video models** or **Acted-scene models**. Its bundle includes the shared 2.81 GB
+INT8 video VAE. When upgrading a worker that already has H3 video weights, rerun
+`make install` to fetch the VAE if missing. H3 video remains opt-in on new workers.
+
 For optional **pi-H3 2-step DWD** video generation, use:
 
 ```bash
 make install INSTALL_PIH3=1
 ```
 
-This installs or repairs the five-file bundle (~42.3 GB total, about 5 GB extra
-when the shared H3 assets are already present) and deploys the supporting ComfyUI
+This installs or repairs the five-file bundle (~42.3 GB total, about 2.2 GB extra
+when the current base H3 video stack is installed) and deploys the supporting ComfyUI
 0.45.0 worker with pinned piFlow and Kijai BF16 Sol-Attn nodes. Re-run it to update
 workers installed with the earlier INT8 attention workflow; no replacement model
 weights are needed. Select **pi-H3 2-step DWD** afterwards under

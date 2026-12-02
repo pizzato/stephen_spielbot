@@ -15,11 +15,26 @@
 # INSTALL_FLUX3=1 adds distilled FLUX 3 Klein NVFP4 + upsampler (~17.2 GB, Blackwell only).
 # Accept https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy first.
 # INSTALL_QWEN_TURBO=1 adds official Qwen-Image 2.1 Turbo INT8 (~17 GB, research only).
-# INSTALL_PIH3=1 adds pi-H3 two-step DWD (~42.3 GB; ~5 GB extra over pruned H3).
+# INSTALL_PIH3=1 adds pi-H3 two-step DWD (~42.3 GB; ~2.2 GB extra over current pruned H3).
 set -euo pipefail
 
 COMFY_DIR="${1:-$HOME/github/ComfyUI}"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# A standalone worker migration receives its actual mounted models directory.
+# Check before looking up credentials or installing a CLI on H3-free workers.
+h3_video_vae=minimax_h3_video_vae_int8_convrot.safetensors
+needs_h3_video_vae() {
+    local models="$1"
+    [[ ! -f "$models/vae/$h3_video_vae" ]] && {
+        [[ -f "$models/vae/minimax_h3_video_vae_fp16.safetensors" ]] ||
+        compgen -G "$models/diffusion_models/minimax_h3_fl2va_*.safetensors" >/dev/null ||
+        compgen -G "$models/diffusion_models/minimax_h3_ref2va_*.safetensors" >/dev/null
+    }
+}
+if [[ "${2:-}" == "--upgrade-h3-video-vae" ]]; then
+    needs_h3_video_vae "$COMFY_DIR" || exit 0
+fi
+
 VENV="$REPO_ROOT/.venv"
 COMFY_ENV="$HOME/github/comfyui-env"
 
@@ -116,6 +131,11 @@ download() {
     size=$(du -sh "$dest" | cut -f1)
     echo "  [done] $filename ($size)"
 }
+
+if [[ "${2:-}" == "--upgrade-h3-video-vae" ]]; then
+    download "Comfy-Org/MiniMax-H3" "vae/$h3_video_vae" "vae"
+    exit 0
+fi
 
 # ── LightX2V Ref2VA turbo LoRA: rename its keys for the H3 turbo node ─────────
 # LightX2V ship generic-ComfyUI keys (diffusion_model.blocks.N.…) while
@@ -390,17 +410,20 @@ if [[ "${INSTALL_QWEN_TURBO:-0}" == "1" ]]; then
         "vae/qwen_image_2.1_vae_bf16.safetensors" "models/vae"
 fi
 
+# Existing H3 video installs share the same VAE with an opt-in pi-H3 install.
+if [[ "${INSTALL_PIH3:-0}" == "1" ]] || needs_h3_video_vae "$COMFY_DIR/models"; then
+    download "Comfy-Org/MiniMax-H3" "vae/$h3_video_vae" "models/vae"
+fi
+
 # ── pi-H3 two-step DWD (optional first-frame video + native audio) ────────────
 if [[ "${INSTALL_PIH3:-0}" == "1" ]]; then
     echo ""
-    echo "--- pi-H3 two-step DWD (~42.3 GB total; reuses pruned H3 + encoder + audio VAE) ---"
+    echo "--- pi-H3 two-step DWD (~42.3 GB total; reuses pruned H3, encoder and VAEs) ---"
     echo "    MiniMax H3 Community License applies; requires ComfyUI >= 0.45.0 + piFlow nodes."
     download "Comfy-Org/MiniMax-H3" \
         "diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors" "models/diffusion_models"
     download "Comfy-Org/MiniMax-H3" \
         "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors" "models/text_encoders"
-    download "Comfy-Org/MiniMax-H3" \
-        "vae/minimax_h3_video_vae_int8_convrot.safetensors" "models/vae"
     download "Comfy-Org/MiniMax-H3" \
         "vae/minimax_h3_audio_vae_fp32.safetensors" "models/vae"
     download "Lakonik/pi-H3" \

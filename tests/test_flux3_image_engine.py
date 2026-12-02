@@ -273,7 +273,7 @@ def test_worker_syncs_optional_bundle_even_when_default_models_exist(tmp_path, k
     engine = engines.get(key) or engines.get_video(key)
     files = [f'{m["dir"]}/{m["file"]}' for m in engine["models"]]
     source = (ROOT / "scripts/install_worker_container.sh").read_text()
-    block = source[source.index("_flux3_models_present() {"):source.index("# ── 4. Stop")]
+    block = source[source.index("_flux3_models_present() {"):source.index("# Migrate this worker")]
     dest = tmp_path / "worker"
     touch_files(dest, DEFAULT_SENTINELS)
     source_models = tmp_path / "source"

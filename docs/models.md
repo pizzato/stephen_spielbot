@@ -338,9 +338,20 @@ MiniMax H3 notes:
 - **Download** its ~40 GB stack (pruned INT8 transformer, NVFP4 Qwen3-VL 32B text
   encoder, video + audio VAEs) from **Settings → Infrastructure → Video models** —
   it is *not* part of the bulk install.
-- Its nodes ship with **ComfyUI itself (≥ v0.30.0)** — rebuild the worker
-  containers (`docker/comfyui/` pins `COMFYUI_REF=989d93d0d968e704c589ce0146bb18c77f6b50cc`) if the engine shows
-  "not installed" with the weights already downloaded.
+- H3 image-to-video, Ref2VA, face repair and H3 latent upscaling share
+  `models/vae/minimax_h3_video_vae_int8_convrot.safetensors`. Encoding runs in
+  FP16 and decoding uses INT8. Fresh downloads use the official
+  [2.81 GB checkpoint](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/vae/minimax_h3_video_vae_int8_convrot.safetensors).
+  Existing workers can reuse the earlier 3.17 GB checkpoint of the same name.
+  The smaller checkpoint stores the encoder at its FP16 runtime precision and
+  has minor differences in the quantized decoder weights. [Checkpoint author's explanation](https://www.reddit.com/r/StableDiffusion/comments/1wjlflm/comment/pakcdua/).
+- Using the earlier INT8 file on GB10 workers, a warm decode took 26 s for each
+  of two 124-frame live-action clips at 1280×704. The FP16 decoder took 55 s on
+  the same inputs. These timings cover the final video decode.
+- On an existing H3 video installation, rerun `make install` to add the shared
+  VAE to workers missing it. ComfyUI 0.31.0 or newer can load the INT8 VAE.
+  The optimized kernels require 0.36.0 or newer. The pinned 0.45.0 worker
+  image enables `--fast fp16_accumulation`. [ComfyUI's VAE implementation notes](https://blog.comfy.org/p/making-the-minimax-h3-video-vae-2x).
 - Generation is capped at ~1 MP (768×1344-class); larger style resolutions render
   at the cap and are reframed back to the plan size. Clips run 4–15 s at 24 fps.
 - **License restrictions**: not licensed for use in the USA, EU, UK or South
@@ -390,8 +401,8 @@ configured workers. It does not change style selections or the default LTX engin
 - Downloads the pruned INT8 H3 transformer, Qwen3-VL 32B NVFP4 encoder, INT8 video
   VAE, audio VAE and the pinned
   [two-step DWD adapter](https://huggingface.co/Lakonik/pi-H3). The complete stack
-  is about **42.3 GB**; the adapter and INT8 VAE add about **5 GB** when the shared
-  H3 transformer, encoder and audio VAE are already present.
+  is about **42.3 GB**. Adding pi-H3 to a current base H3 video install requires
+  only the **2.19 GB** adapter.
 - Uses **two fixed steps**, with the adapter's published schedule and direct
   video decoding. Attention uses Kijai's **BF16 Sol-Attn**, with INT8 QK and PV
   disabled, matching the upstream
@@ -516,31 +527,31 @@ Ref2VA notes ([performance films](performance_films.md)):
   does: the pruned files drop `time_embedder` entirely and bake
   `adaln_proj.linear.weight` to F16, and `adaln_proj` is exactly what the LoRA
   adapts.
-- The graph needs `MiniMaxH3ReferenceToVideo`, present since ComfyUI v0.30.0
-  (the pinned worker ref), so no image rebuild is required for the base engine.
+- The pinned ComfyUI worker includes `MiniMaxH3ReferenceToVideo` and the
+  optimized INT8 video decoder.
 
 Manual download:
 
 ```bash
 cd ~/github/ComfyUI
-huggingface-cli download Comfy-Org/MiniMax-H3 diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors --local-dir models/diffusion_models --local-dir-use-symlinks False
-huggingface-cli download Comfy-Org/MiniMax-H3 text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors --local-dir models/text_encoders --local-dir-use-symlinks False
-huggingface-cli download Comfy-Org/MiniMax-H3 vae/minimax_h3_video_vae_fp16.safetensors --local-dir models/vae --local-dir-use-symlinks False
-huggingface-cli download Comfy-Org/MiniMax-H3 vae/minimax_h3_audio_vae_fp32.safetensors --local-dir models/vae --local-dir-use-symlinks False
+hf download Comfy-Org/MiniMax-H3 diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors --local-dir models
+hf download Comfy-Org/MiniMax-H3 text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors --local-dir models
+hf download Comfy-Org/MiniMax-H3 vae/minimax_h3_video_vae_int8_convrot.safetensors --local-dir models
+hf download Comfy-Org/MiniMax-H3 vae/minimax_h3_audio_vae_fp32.safetensors --local-dir models
 
 # minimax-h3-turbo extras (full non-pruned DiT + distillation LoRA):
-huggingface-cli download Comfy-Org/MiniMax-H3 diffusion_models/minimax_h3_fl2va_int8_convrot.safetensors --local-dir models/diffusion_models --local-dir-use-symlinks False
-huggingface-cli download larryvrh/MiniMax-H3-Turbo-Lora minimax_h3_turbo_4step_ckpt500.safetensors --local-dir models/loras --local-dir-use-symlinks False
+hf download Comfy-Org/MiniMax-H3 diffusion_models/minimax_h3_fl2va_int8_convrot.safetensors --local-dir models
+hf download larryvrh/MiniMax-H3-Turbo-Lora minimax_h3_turbo_4step_ckpt500.safetensors --local-dir models/loras
 
 # performance films — the DEFAULT w4a8 (4-bit, needs ComfyUI >= 0.31.0):
-huggingface-cli download Kijai/MiniMax-H3-experimental minimax_h3_ref2va_pruned_w4a8_mixed.safetensors --local-dir models/diffusion_models --local-dir-use-symlinks False
+hf download Kijai/MiniMax-H3-experimental minimax_h3_ref2va_pruned_w4a8_mixed.safetensors --local-dir models/diffusion_models
 
 # performance films — minimax-h3-ref (pruned) and minimax-h3-ref-turbo (full):
-huggingface-cli download Comfy-Org/MiniMax-H3 diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors --local-dir models/diffusion_models --local-dir-use-symlinks False
-huggingface-cli download Comfy-Org/MiniMax-H3 diffusion_models/minimax_h3_ref2va_int8_convrot.safetensors --local-dir models/diffusion_models --local-dir-use-symlinks False
+hf download Comfy-Org/MiniMax-H3 diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors --local-dir models
+hf download Comfy-Org/MiniMax-H3 diffusion_models/minimax_h3_ref2va_int8_convrot.safetensors --local-dir models
 
 # performance films — minimax-h3-ref-turbo-lx2v (same full DiT, Ref2VA-trained LoRA):
-huggingface-cli download lightx2v/Minimax-h3-Turbo minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors --local-dir models/loras --local-dir-use-symlinks False
+hf download lightx2v/Minimax-h3-Turbo minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors --local-dir models/loras
 ```
 
 !!! note "That last LoRA needs its keys renamed"
@@ -675,8 +686,8 @@ square) plus QHD — larger than any render resolution, since these are finishin
 the engines cannot generate at directly. A film can still be *aimed* at QHD/4K from the
 Create screen or a style's render quality: it renders at FHD and the pipeline runs the
 finishing upscale automatically (the style's **Finishing upscaler** picks the mode).
-Measured on a GB10: the H3 latent upscaler reached 4096×4096 from a 1024×1024 source
-in ~13 min for a 6 s clip.
+A GB10 run with the earlier FP16 video decoder took ~13 min to upscale a 6 s clip
+from 1024×1024 to 4096×4096.
 
 ### Factors, not targets
 
@@ -710,7 +721,7 @@ The Edit film screen's final-video upscale has six modes; **FlashVSR 2×** is th
 | **Fast** | Plain ffmpeg scale |
 | **LTX latent 2×** | Simple model path: `LTXVLatentUpsampler` + `ltx-2.3-spatial-upscaler-x2-1.1`. 2× is the only factor it has |
 | **LTX IC-LoRA** | Generative [Pixel Spatial Upscaler](https://huggingface.co/Lightricks/LTX-2.3-22b-IC-LoRA-Pixel-Spatial-Upscaler) (2×/4× IC-LoRA via ComfyUI-LTXVideo) |
-| **H3 latent** | Encodes with MiniMax H3's video VAE, resizes the 24-channel latent with the [H3 latent upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler), decodes (any factor up to 4×). ~2 min per 5 s scene on a GB10. H3's VAE pads clips to its 17k+5 latent grid, so the decode is trimmed back to the source length — otherwise every scene would run long and desync the captions |
+| **H3 latent** | Encodes with MiniMax H3's video VAE, resizes the 24-channel latent with the [H3 latent upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler) and uses the shared INT8 decoder at the target resolution (up to 4×). H3's VAE pads clips to its 17k+5 latent grid, so the decode is trimmed back to the source length — otherwise every scene would run long and desync the captions |
 
 Each upscale is kept as a selectable final-video version, so you can switch back to the
 original at any time.

@@ -158,7 +158,7 @@ _sh "mkdir -p ~/$REMOTE_BUILD_DIR"
 rsync -az --delete "$REPO_ROOT/docker"   "$BUILD_DEST/"
 rsync -az          "$REPO_ROOT/pipeline" "$BUILD_DEST/"
 rsync -az          "$REPO_ROOT/assets"   "$BUILD_DEST/"
-rsync -az          "$REPO_ROOT/.dockerignore" "$BUILD_DEST/.dockerignore"
+rsync -az          "$REPO_ROOT/.dockerignore" "$REPO_ROOT/scripts/download_models.sh" "$BUILD_DEST/"
 
 # ── 3. Write docker/.env on the host (mount existing models, GB10 CUDA defaults)
 _sh "cat > ~/$REMOTE_BUILD_DIR/docker/.env" <<ENV
@@ -236,6 +236,11 @@ if [[ "${INSTALL_PIH3:-0}" == "1" ]] && ! _pih3_models_present; then
     echo "ERROR: pi-H3 model bundle incomplete on $TARGET. Retry make install INSTALL_PIH3=1."
     exit 1
 fi
+
+# Migrate this worker's optional H3 video bundle after model sync. A worker can
+# have H3 even when the model source does not. Pass the HF token over stdin.
+printf '%s\n' "$(hf_token)" | _sh "IFS= read -r HF_TOKEN; export HF_TOKEN; \
+    exec bash ~/$REMOTE_BUILD_DIR/download_models.sh '$REMOTE_MODELS' --upgrade-h3-video-vae"
 
 # ── 4. Stop any pre-existing native ComfyUI so the container can claim :8188 ───
 # One-time cutover from the old SSH/conda install — kills the native process on
