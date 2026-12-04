@@ -153,6 +153,7 @@ Guides that also read well on GitHub:
 
 <!-- CHANNELS:START -->
 - [Stephen Spielbot (@StephenSpielbot)](https://www.youtube.com/@StephenSpielbot) — YouTube · The original
+- [Stephen Spielbot Music (@SpielbotMusic)](https://www.youtube.com/@SpielbotMusic) — YouTube
 - [A Brief History of Botkind (@BHOBk)](https://www.youtube.com/@BHOBk) — YouTube
 - [A Brief History of Botkind (@aBHOBk)](https://x.com/aBHOBk) — X
 - [Amelia and the World (@AmeliaAndTheWorld)](https://www.youtube.com/@AmeliaAndTheWorld) — YouTube
