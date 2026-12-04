@@ -1823,6 +1823,12 @@ function FilmTab({ workDir, go, meta, filmTitle, onTitleChange, onScenesChanged,
           <Button variant="primary" icon="check" disabled={approving} onClick={approve}>{approving ? 'Approving…' : 'Approve'}</Button>
         )}
         <Button variant={data.awaiting_approval ? 'ghost' : 'primary'} icon="upload" onClick={() => go('publish', { publishWorkDir: data.work_dir || workDir })}>Publish</Button>
+        {data.destinations?.filter((d) => d.url).map((d) => (
+          <a key={d.url} className="btn btn--ghost" href={d.url} target="_blank" rel="noreferrer" title={d.name}>
+            <Icon name={d.platform === 'x' ? 'x-twitter' : 'youtube'} brand />
+            {d.platform === 'x' ? 'View on X' : 'View on YouTube'}
+          </a>
+        ))}
         {confirmDel ? (
           <>
             <Button variant="danger" icon="trash-can" disabled={deleting} onClick={del}>{deleting ? 'Deleting…' : 'Confirm delete'}</Button>
@@ -3294,6 +3300,7 @@ export default function EditFilm({ workDir, go, meta = {}, initialTab = 'film' }
 
       {tab === 'film' && (
         <FilmTab
+          key={workDir}
           workDir={workDir}
           go={go}
           meta={meta}
