@@ -44,6 +44,7 @@ Reachable from the Spielbot card here or the handle at the bottom of the sidebar
 covers what the app is, the models behind it, links to the
 [write-up](https://medium.com/@pizzato/i-will-never-direct-a-movie-again-65bd4e9e6797) and
 [video](https://www.youtube.com/watch?v=1XMU1_QnRa4) about the project, and the list of
-channels using it — generated from
+channels using it, including [Stephen Spielbot Music](https://www.youtube.com/@SpielbotMusic).
+The list is generated from
 [`channels.yaml`](https://github.com/pizzato/stephen_spielbot/blob/main/channels.yaml). To
 add yours, see [Contributing](../contributing.md#adding-your-channel).
