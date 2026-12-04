@@ -355,6 +355,7 @@ A prompt longer than 1,000 characters opens with a
 shorter, editable Sound. **Generate two takes** files both songs in the
 **Stephen Spielbot** workspace and the film's Style playlist in Suno.
 Open **Generate on Suno** again after a completed batch to add another pair.
+The preview list follows submission order, oldest batch first, and keeps each pair together.
 Open **Play on Suno** to listen there before choosing.
 **Use this take** downloads the chosen song, gives it a thumbs-up in Suno,
 adds it to the version strip and re-muxes the film. The import may spend one download credit, separately from the

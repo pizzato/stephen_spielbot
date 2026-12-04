@@ -285,7 +285,8 @@ The dialog prefills a shorter, editable Sound for prompts over 1,000 characters.
 The style supplies the default model and the fallback voice when there is no
 lead-singer match. **Generate two takes**
 files both songs in Suno's **Stephen Spielbot** workspace and the film's Style playlist.
-Repeat after a batch completes to add two more previews.
+Repeat after a batch completes to add two more previews. Spielbot lists batches
+in submission order, oldest first.
 **Play on Suno** opens each song to listen. **Use this take** downloads and gives
 your chosen song a thumbs-up in Suno. Automatic music generation,
 including scoring during rendering, always uses MiniMax Music 3; it reuses an
