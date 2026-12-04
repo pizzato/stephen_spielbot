@@ -22,7 +22,10 @@ The manual upload form.
   its translated title, description, and cover (the same art re-titled in that language);
   an upscale swaps in the upscaled cut
 - **Publish to** — YouTube, X, or both. YouTube uploads go to the channel prefilled from
-  the film's style, overridable here
+  the film's style, overridable here. **Status unavailable** means Spielbot could not
+  verify that destination. Check the reason alongside the badge. Return to the tab after
+  the service recovers to refresh its status. Use **Settings → Channels** to reconnect a
+  destination marked **not connected**.
 
 ### Metadata
 

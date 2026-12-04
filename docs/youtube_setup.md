@@ -47,37 +47,29 @@ Stephen Spielbot uses the YouTube Data API v3 to fetch channel comments and uplo
 
 ## Step 4 — Create OAuth 2.0 Credentials
 
-1. **APIs & Services** → **Credentials**
-2. Click **+ Create Credentials** → **OAuth client ID**
-3. Application type: **Desktop app**
-4. Name: "Stephen Spielbot Desktop" → **Create**
-5. Click **Download JSON** — save this file as `client_secrets.json` at:
-   `~/.config/video-generator/client_secrets.json`
+1. For phone access, run `make tailscale` on the controller, connect your phone to the tailnet, and open the printed HTTPS address. **Settings → Channels → Google API** shows the exact redirect URI for that address.
+2. Under **APIs & Services → Credentials**, choose **Create credentials → OAuth client ID**.
+3. Choose **Web application** for phone access. Under **Authorized redirect URIs**, add the full URI shown in Settings, for example `https://<machine>.<tailnet>.ts.net/api/youtube/auth/callback`. To use the same client from a browser at localhost, also register that browser’s URI, for example `http://localhost:8001/api/youtube/auth/callback`.
+4. If you only connect channels on the controller at localhost, a **Desktop app** client also works with Spielbot's local callback.
+5. Download the client JSON to the controller. When adding a URI to an existing Web application client, download the updated JSON. [Google’s Web application client setup](https://developers.google.com/identity/protocols/oauth2/web-server#creatingcred).
 
 ---
 
 ## Step 5 — Configure in Stephen Spielbot
 
 1. Open Stephen Spielbot and go to **Settings → Channels**
-2. In the **Google API** card, verify the **Client secrets file** path shows:
-   `~/.config/video-generator/client_secrets.json`
-   (one OAuth app is shared by every channel you connect)
+2. In the **Google API** card, set **Client secrets file** to the JSON path on the controller and save settings. The default path is `~/.config/video-generator/client_secrets.json`. You can keep a Desktop app JSON and a Web application JSON in separate files and choose the one to use for new connections.
 
 ---
 
 ## Step 6 — Connect a Channel
 
-1. In **Settings → Channels**, click **Connect channel**
-2. A Google authorization window opens **on the machine running the server**
+1. In **Settings → Channels**, select **Connect channel**
+2. Tap **Continue to Google** to open consent in a new tab on your current device
 3. Sign in with **the same Google account you added as a test user in Step 3**
 4. You may see a warning "Google hasn't verified this app" — click **Advanced** → **Go to Stephen Spielbot (unsafe)**
-5. Grant the requested permissions
-6. The channel appears in the Channels list
-
-If you don't finish the login (for example the window opened on the wrong
-machine — it always opens on the server, so connect from a browser on that
-machine, not over Tailscale), the flow gives up after **5 minutes** with a
-timeout error and the **Connect channel** button becomes clickable again.
+5. Choose the YouTube channel you intend to connect and grant the requested permissions
+6. Return to the Settings tab. Spielbot identifies the channel, saves its credentials and updates its status. If sign-in expires after five minutes, select **Connect channel** again.
 
 Each connected channel stores its own OAuth token under
 `~/.config/video-generator/` (`youtube_token_<key>.json`; the reserved "default"
@@ -124,8 +116,14 @@ caption track (on both YouTube and X), overriding the channel-level default.
 
 **"Not authenticated"** — Connect the channel in Settings → Channels.
 
+**“Status unavailable”** — Spielbot could not verify this channel. The message beside the badge gives the reason, such as exhausted quota or a network timeout. Check again after the quota resets or service recovers.
+
+If the project’s daily quota is exhausted, **Connect channel** shows the reset time before asking for consent. Try again after that time so Spielbot can identify the channel.
+
+**“redirect_uri_mismatch”** — Copy the complete URI from **Settings → Channels → Google API** on the device you are using. Add it to the Web application client, then download the updated JSON to the controller and save its path in Settings.
+
 **"Google hasn't verified this app" warning** — This is expected. Click **Advanced** → **Go to Stephen Spielbot (unsafe)** to proceed.
 
-**Token expired errors** — Tokens auto-refresh. If a channel's refresh token dies, the app shows a "Reconnect YouTube" banner — reconnect that channel in Settings → Channels.
+**Token expired errors** — Reconnect the affected channel in **Settings → Channels**. If this recurs weekly, check the Google OAuth consent screen. For an external project in **Testing**, refresh tokens for YouTube scopes expire after seven days. [Google's refresh token expiration rules](https://developers.google.com/identity/protocols/oauth2#expiration).
 
-**Upload quota errors** — YouTube API has a daily quota (10,000 units/day). Each video upload costs ~1,600 units. If you hit the limit, wait until the quota resets at midnight Pacific Time.
+**Upload quota errors** — Check the project’s quota usage in Google Cloud Console. Daily quotas reset at midnight Pacific time. [YouTube Data API quota costs](https://developers.google.com/youtube/data/determine_quota_cost).

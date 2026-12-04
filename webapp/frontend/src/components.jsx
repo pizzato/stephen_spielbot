@@ -522,6 +522,11 @@ export function Chip({ tone = 'neutral', dot, children }) {
   return <span className={`chip chip--${tone}`}>{dot ? <span className="chip__dot"></span> : null}{children}</span>
 }
 
+export function ChannelConnection({ account }) {
+  if (account.status === 'unverified') return <Chip tone="warn" dot>status unavailable</Chip>
+  return account.connected ? <Chip tone="ok" dot>connected</Chip> : <Chip tone="danger" dot>not connected</Chip>
+}
+
 export function Card({ span, rowSpan, well, padLg, link, onClick, href, className = '', children, style, id }) {
   const cls = ['card', link ? 'card-link' : '', well ? 'card--well' : '', padLg ? 'card--pad-lg' : '',
     span ? `col-${span}` : '', rowSpan ? 'row-2' : '', className].filter(Boolean).join(' ')

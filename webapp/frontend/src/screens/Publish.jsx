@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
-import { Card, Field, Segmented, Button, Icon, Banner, Check, Chip, RegenLabel, GuidedRegenButton, VersionStrip } from '../components.jsx'
+import { Card, Field, Segmented, Button, Icon, Banner, Check, Chip, ChannelConnection, RegenLabel, GuidedRegenButton, VersionStrip } from '../components.jsx'
 import { api } from '../api.js'
+import { useChannelList } from '../useChannelList.js'
 
 function fmtNum(n) {
   if (n == null) return '—'
@@ -47,7 +48,7 @@ export default function Publish({ initialWorkDir, go }) {
   const [opts, setOpts] = useState({ categories: {}, privacy: ['private', 'unlisted', 'public'], finished: [] })
   // Connected channels (issue #22). The upload goes to `channel` — prefilled
   // from the film's style, overridable here. Connecting lives in Settings.
-  const [channels, setChannels] = useState([])
+  const { items: channels, error: channelError, refresh: refreshChannels } = useChannelList(api.ytChannels, 'channels')
   const [channel, setChannel] = useState('')
   const [workDir, setWorkDir] = useState('')
   const selectedFilm = useRef('')
@@ -89,7 +90,7 @@ export default function Publish({ initialWorkDir, go }) {
   const [youtubeVideoId, setYoutubeVideoId] = useState('')
   const [uiWorker, setUiWorker] = useState(null)   // cover-worker reservation (issue #98)
   // X (Twitter) posting (issue #107) — a sibling publish destination.
-  const [xAccounts, setXAccounts] = useState([])
+  const { items: xAccounts, error: accountError } = useChannelList(api.xAccounts, 'accounts')
   const [xAccount, setXAccount] = useState('')
   const [xBusy, setXBusy] = useState(false)
   const [xStatus, setXStatus] = useState('')
@@ -99,12 +100,9 @@ export default function Publish({ initialWorkDir, go }) {
   // that platform also has a connected channel/account (see willYouTube/willX).
   const [dest, setDest] = useState({ youtube: true, x: true })
 
-  const refreshChannels = () => api.ytChannels().then((r) => setChannels(r.channels || [])).catch(() => {})
-  const refreshXAccounts = () => api.xAccounts().then((r) => {
-    const accs = r.accounts || []
-    setXAccounts(accs)
-    setXAccount((a) => a || accs.find((x) => x.connected)?.id || accs[0]?.id || '')
-  }).catch(() => {})
+  useEffect(() => {
+    if (xAccounts) setXAccount((a) => a || xAccounts.find((x) => x.connected)?.id || xAccounts[0]?.id || '')
+  }, [xAccounts])
 
   // Poll the UI-worker reservation so we can tell the user, next to the cover
   // button, when a render worker will be free for a regenerate (issue #98).
@@ -127,8 +125,6 @@ export default function Publish({ initialWorkDir, go }) {
       const target = initialWorkDir || o.finished?.[0]?.work_dir
       if (target) selectFilm(target)
     }).catch((e) => { if (active) setError(e.message) })
-    refreshChannels()
-    refreshXAccounts()
     return () => { active = false; selectedFilm.current = '' }
   }, [initialWorkDir])
 
@@ -402,10 +398,10 @@ export default function Publish({ initialWorkDir, go }) {
   }
 
   // The channel this upload goes to — prefilled from the film's style, overridable.
-  const chan = channels.find((c) => c.id === channel) || channels[0]
+  const chan = channels?.find((c) => c.id === channel) || channels?.[0]
   // The X account this post goes to. Non-Premium accounts can't take a long
   // video — the backend posts the YouTube link instead (or warns if none).
-  const xacc = xAccounts.find((a) => a.id === xAccount) || xAccounts[0]
+  const xacc = xAccounts?.find((a) => a.id === xAccount) || xAccounts?.[0]
 
   // Resolved publish targets: a destination only fires when it's both ticked and
   // has a connected channel/account.
@@ -443,8 +439,8 @@ export default function Publish({ initialWorkDir, go }) {
           <span className="row center gap-10"><span className="label-sm">Publish a finished film</span>{go && <Button variant="ghost" icon="film" disabled={!workDir} onClick={() => go('editfilm', { workDir })}>Edit</Button>}</span>
         </div>
 
-        {channels.length === 0 && xAccounts.length === 0 && (
-          <Banner tone="warn">No channels or accounts connected — add one in Settings → YouTube or Settings → X.</Banner>)}
+        {channels?.length === 0 && xAccounts?.length === 0 && (
+          <Banner tone="warn">Add a publishing account in Settings → Channels.</Banner>)}
         <Banner tone="danger">{error}</Banner>
         {status && <Banner tone="ok">{status}</Banner>}
 
@@ -471,24 +467,30 @@ export default function Publish({ initialWorkDir, go }) {
             <div className="stack gap-10">
               <div className="row center gap-10 row--wrap">
                 <Check checked={dest.youtube} onChange={(v) => setDest((d) => ({ ...d, youtube: v }))} label="YouTube" />
-                {dest.youtube && channels.length > 0 && (<>
+                {dest.youtube && channels?.length > 0 && (<>
                   <select className="select" value={chan?.id || ''} onChange={(e) => onChannelChange(e.target.value)} style={{ maxWidth: 220 }}>
                     {channels.map((c) => <option key={c.id} value={c.id}>{c.name || c.id}</option>)}
                   </select>
-                  {chan?.connected ? <Chip tone="ok" dot>connected</Chip> : <Chip tone="danger" dot>not connected</Chip>}
+                  <ChannelConnection account={chan} />
+                  {chan.error && <span className="field__hint">{chan.error}</span>}
                 </>)}
-                {dest.youtube && channels.length === 0 && <span className="muted" style={{ fontSize: 12 }}>No channel connected (Settings → YouTube)</span>}
+                {dest.youtube && channelError && <span role="alert">Could not check YouTube channels. {channelError}</span>}
+                {dest.youtube && !channels && !channelError && <span className="field__hint">Checking YouTube channels…</span>}
+                {dest.youtube && channels?.length === 0 && <span className="field__hint">No channel configured in Settings → Channels.</span>}
               </div>
               <div className="row center gap-10 row--wrap">
                 <Check checked={dest.x} onChange={(v) => setDest((d) => ({ ...d, x: v }))} label="X" />
-                {dest.x && xAccounts.length > 0 && (<>
+                {dest.x && xAccounts?.length > 0 && (<>
                   <select className="select" value={xacc?.id || ''} onChange={(e) => setXAccount(e.target.value)} style={{ maxWidth: 220 }}>
                     {xAccounts.map((a) => <option key={a.id} value={a.id}>{a.name ? `@${a.name}` : a.id}</option>)}
                   </select>
-                  {xacc?.connected ? <Chip tone="ok" dot>connected</Chip> : <Chip tone="danger" dot>not connected</Chip>}
+                  <ChannelConnection account={xacc} />
+                  {xacc.error && <span className="field__hint">{xacc.error}</span>}
                   {xacc?.premium ? <Chip tone="accent">Premium</Chip> : null}
                 </>)}
-                {dest.x && xAccounts.length === 0 && <span className="muted" style={{ fontSize: 12 }}>No account connected (Settings → X)</span>}
+                {dest.x && accountError && <span role="alert">Could not check X accounts. {accountError}</span>}
+                {dest.x && !xAccounts && !accountError && <span className="field__hint">Checking X accounts…</span>}
+                {dest.x && xAccounts?.length === 0 && <span className="field__hint">No account configured in Settings → Channels.</span>}
               </div>
               {willX && <div className="muted" style={{ fontSize: 11.5 }}>X posts the video description (the part before the style’s sign-off), not the title.</div>}
               {willX && !xacc?.premium && (

@@ -105,6 +105,7 @@ export default function App() {
     // changed URL) before we run any side effects below.
     const wd = payload?.workDir ?? payload?.publishWorkDir ?? ''
     const hash = buildHash(id, { name: wd ? nameOf(wd) : undefined })
+      + (id === 'settings' && payload?.tab === 'channels' ? '?tab=channels' : '')
     const sameUrl = window.location.hash === hash
     if (!sameUrl && leaveGuardRef.current && !leaveGuardRef.current()) return
 
@@ -307,7 +308,7 @@ export default function App() {
         {badges?.youtube_disconnected?.length > 0 && (
           <Banner tone="danger">
             YouTube disconnected — reconnect {badges.youtube_disconnected.map((c) => c.name).join(', ')} to resume publishing.{' '}
-            <a href="#" onClick={(e) => { e.preventDefault(); go('settings') }} style={{ color: 'inherit', fontWeight: 600 }}>Reconnect →</a>
+            <a href="#/settings?tab=channels" onClick={(e) => { e.preventDefault(); go('settings', { tab: 'channels' }) }} style={{ color: 'inherit', fontWeight: 600 }}>Reconnect →</a>
           </Banner>
         )}
         <Suspense fallback={<p className="muted" role="status">Loading…</p>}>{screen}</Suspense>

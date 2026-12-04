@@ -1,6 +1,8 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
-import { Card, Field, Segmented, ResolutionPicker, resolutionTier, Check, Button, Banner, Chip, Icon, VersionStrip, ImageLightbox, voiceMetaMap, voiceLabel, voiceWpm, effectiveWpm, styleMinutes, lengthEstimateLabel, sceneBounds, sceneSecsFor, fmtDuration, DurationInput, LEGACY_SCENE_SECS } from '../components.jsx'
+import { Card, Field, Segmented, ResolutionPicker, resolutionTier, Check, Button, Banner, Chip, ChannelConnection, Icon, VersionStrip, ImageLightbox, voiceMetaMap, voiceLabel, voiceWpm, effectiveWpm, styleMinutes, lengthEstimateLabel, sceneBounds, sceneSecsFor, fmtDuration, DurationInput, LEGACY_SCENE_SECS } from '../components.jsx'
 import { api, fileUrl } from '../api.js'
+import { useHashParams } from '../nav.js'
+import { useChannelList } from '../useChannelList.js'
 import SettingsAssets from './SettingsAssets.jsx'
 import SunoConnection from './SunoConnection.jsx'
 import { NEWS_CHECK_MODES, NEWS_RESEARCH_PROVIDERS, newsCheckLabel, newsProviderLabel } from '../newsUtils.js'
@@ -998,9 +1000,91 @@ const TABS = [
   { id: 'automation', label: 'Automation' },
 ]
 
-// Connected YouTube channels (issue #22). Connecting runs the backend OAuth
-// flow (a Google window opens on the server machine); each channel's token is
-// stored separately, and styles pick which channel they publish to.
+function localController() {
+  return ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
+}
+
+function ChannelCallbackHint({ platform }) {
+  if (localController()) return <span className="field__hint">{platform === 'x'
+    ? 'Register http://127.0.0.1:8723/callback with X for sign-in on this computer.'
+    : <>A Desktop app client works here. For a Web application client, register <code>{window.location.origin}/api/youtube/auth/callback</code> and download its updated JSON. Open Spielbot at its Tailscale HTTPS address to see the callback for your phone.</>}</span>
+  if (window.location.protocol !== 'https:') return <span className="field__hint">Run <code>make tailscale</code> on the controller, then open its HTTPS address on this device to connect an account.</span>
+  return <div className="field__hint" style={{ overflowWrap: 'anywhere' }}>{platform === 'youtube'
+    ? 'In Google Cloud, add this authorized redirect URI to a Web application client. Download its JSON to the controller, enter its path above and save settings.'
+    : 'Add this callback URL to the X app’s User authentication settings.'}
+    <br /><code>{window.location.origin}/api/{platform}/auth/callback</code>
+  </div>
+}
+
+function ChannelSignIn({ provider, label, icon, start, poll, onConnected }) {
+  const [flow, setFlow] = useState(null)
+  const [starting, setStarting] = useState(false)
+  const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  const pendingKey = `channel-sign-in-${provider}`
+  const finished = useRef(onConnected)
+  finished.current = onConnected
+
+  useEffect(() => {
+    let active = true
+    let timer
+    let waiting = attempt > 0
+    try { waiting ||= sessionStorage.getItem(pendingKey) === 'pending' } catch { /* private browsing */ }
+    const check = async () => {
+      try {
+        const result = await poll()
+        if (!active) return
+        if (result.status === 'error') throw new Error(result.error || 'Could not check sign-in.')
+        if (!result.running) {
+          setFlow(null)
+          if (waiting) {
+            try { sessionStorage.removeItem(pendingKey) } catch { /* private browsing */ }
+            if (result.result?.success) { setError(''); finished.current() }
+            else setError(result.result?.error || 'Sign-in ended. Start again to connect.')
+          }
+          return
+        }
+        waiting = true
+        setFlow(result)
+        setError('')
+      } catch (e) {
+        if (!active || !waiting) return
+        setError(e.message)
+      }
+      timer = setTimeout(check, 2000)
+    }
+    check() // A phone may reload Settings while consent is open in a second tab.
+    return () => { active = false; clearTimeout(timer) }
+  }, [poll, attempt, pendingKey])
+
+  const connect = async () => {
+    setStarting(true); setError('')
+    try {
+      const result = await start()
+      if (!result.ok) throw new Error(result.message || 'Could not start sign-in.')
+      try { sessionStorage.setItem(pendingKey, 'pending') } catch { /* this tab can still complete sign-in */ }
+      setFlow(result)
+      setAttempt((n) => n + 1)
+    } catch (e) { setError(e.message) }
+    finally { setStarting(false) }
+  }
+  const otherOrigin = flow && (flow.origin ? flow.origin !== window.location.origin : !localController())
+  return <div className="stack gap-8 mt-16">
+    <div className="row center gap-10 row--wrap">
+      {otherOrigin
+        ? <span className="field__hint">Sign-in is already in progress at another address. Finish on the original device, or start again here after five minutes.</span>
+        : flow?.authorize_url
+        ? <a className="btn btn--primary" href={flow.authorize_url} target="_blank" rel="noopener noreferrer">Continue to {provider}</a>
+        : <Button variant="primary" icon={icon} brand disabled={starting || !!flow} onClick={connect}>
+            {flow ? 'Waiting for sign-in…' : starting ? 'Preparing sign-in…' : label}
+          </Button>}
+      {!otherOrigin && flow?.authorize_url && <span className="field__hint">Approve access in the new tab, then return here.</span>}
+    </div>
+    {!otherOrigin && flow?.authorize_url && provider === 'X' && <span className="field__hint">If X redirects repeatedly, open the sign-in link in a private tab.</span>}
+    {error && <div role="alert" style={{ color: 'var(--danger)', overflowWrap: 'anywhere' }}>{error}</div>}
+  </div>
+}
+
 // Languages offered for a channel's uploads (BCP-47 code → label).
 const LANGUAGES = {
   en: 'English', es: 'Spanish', pt: 'Portuguese', fr: 'French', de: 'German',
@@ -1009,49 +1093,16 @@ const LANGUAGES = {
 }
 
 function ChannelsCard({ onConfigChanged, onError }) {
-  const [channels, setChannels] = useState(null)
-  const [connecting, setConnecting] = useState(false)
+  const { items: channels, error: checkError, refresh } = useChannelList(api.ytChannels, 'channels')
   const [busy, setBusy] = useState('')
   const [expanded, setExpanded] = useState('')   // channel id whose settings editor is open
   const [eng, setEng] = useState({})             // local per-channel settings edits, keyed by channel id
   const [savingEng, setSavingEng] = useState('')
   const [categories, setCategories] = useState({})   // YouTube category name → id, for the picker
   const [defaultCat, setDefaultCat] = useState('22') // global fallback category id
-  const pollRef = useRef(null)
-
-  const refresh = () => api.ytChannels()
-    .then((r) => { setChannels(r.channels || []); if (r.auth_running) startPolling() })
-    .catch((e) => onError(e.message))
   useEffect(() => {
-    refresh()
     api.ytPostOptions().then((o) => { setCategories(o.categories || {}); setDefaultCat(o.default_category || '22') }).catch(() => {})
-    return () => clearInterval(pollRef.current)
   }, [])
-
-  const startPolling = () => {
-    setConnecting(true)
-    clearInterval(pollRef.current)
-    pollRef.current = setInterval(async () => {
-      try {
-        const r = await api.ytAuthPoll()
-        if (r.running) return
-        clearInterval(pollRef.current)
-        setConnecting(false)
-        if (r.result && !r.result.success) onError(r.result.error || 'Authorization failed.')
-        await refresh()
-        onConfigChanged()   // the channel list lives in the config
-      } catch { /* keep polling */ }
-    }, 2000)
-  }
-
-  const connect = async () => {
-    onError('')
-    try {
-      const r = await api.ytAuthStart()
-      if (!r.ok) { onError(r.message || 'Could not start the Google authorization.'); return }
-      startPolling()
-    } catch (e) { onError(e.message) }
-  }
 
   const disconnect = async (ch) => {
     const label = ch.name || ch.id
@@ -1084,17 +1135,15 @@ function ChannelsCard({ onConfigChanged, onError }) {
   const rowStyle = { padding: '10px 12px', background: 'var(--paper-2)', borderRadius: 'var(--r-md)' }
   return (
     <Card span={12} className="reveal reveal-d1">
-      <div className="row center between">
-        <span className="label-sm">Channels</span>
-        <Button variant="primary" icon="youtube" disabled={connecting} onClick={connect}>
-          {connecting ? 'Waiting for Google…' : 'Connect channel'}
-        </Button>
-      </div>
+      <span className="label-sm">YouTube channels</span>
       <div className="field__hint" style={{ marginTop: 6 }}>
         Each connected Google login is one channel. Pick the channel a style publishes to under <strong>Styles</strong>; comments and uploads use the right channel automatically.
       </div>
+      <ChannelSignIn provider="Google" label="Connect channel" icon="youtube"
+        start={api.ytAuthStart} poll={api.ytAuthPoll} onConnected={() => { refresh(); onConfigChanged() }} />
       <div className="stack gap-10 mt-16">
-        {channels === null && <div className="muted" style={{ fontSize: 13 }}>Checking…</div>}
+        {checkError && <div role="alert">Could not check YouTube channels. {checkError}</div>}
+        {channels === null && !checkError && <div className="muted" style={{ fontSize: 13 }}>Checking…</div>}
         {channels !== null && channels.length === 0 && (
           <div className="muted" style={{ fontSize: 13 }}>No channels connected yet — click <strong>Connect channel</strong> and finish the Google login in the browser window.</div>
         )}
@@ -1103,9 +1152,7 @@ function ChannelsCard({ onConfigChanged, onError }) {
             <div className="row center gap-10 row--wrap">
               <Icon name="youtube" style={{ color: 'var(--accent)' }} />
               <span style={{ fontWeight: 600 }}>{ch.name || ch.id}</span>
-              {ch.connected
-                ? <Chip tone="ok" dot>connected</Chip>
-                : <Chip tone="danger" dot title={ch.error}>not connected</Chip>}
+              <ChannelConnection account={ch} />
               {!ch.connected && ch.error && <span className="muted" style={{ fontSize: 11.5 }}>{ch.error}</span>}
               {ch.engagement_prompt ? <Chip tone="accent">engagement{ch.auto_respond ? ' · auto' : ''}</Chip> : null}
               <div className="grow" />
@@ -1165,14 +1212,8 @@ function ChannelsCard({ onConfigChanged, onError }) {
   )
 }
 
-// Connected X (Twitter) accounts (issue #107) — the X mirror of ChannelsCard.
-// Connecting runs the backend OAuth2 PKCE flow (a browser window opens on the
-// server machine); each account's token is stored separately, and styles pick
-// which account they publish to. Settings are simpler than YouTube's (no
-// category/captions): community-engagement persona + auto-respond + language.
 function XAccountsCard({ onConfigChanged, onError, children }) {
-  const [accounts, setAccounts] = useState(null)
-  const [connecting, setConnecting] = useState(false)
+  const { items: accounts, error: checkError, refresh } = useChannelList(api.xAccounts, 'accounts')
   const [busy, setBusy] = useState('')
   const [expanded, setExpanded] = useState('')
   const [eng, setEng] = useState({})
@@ -1182,39 +1223,6 @@ function XAccountsCard({ onConfigChanged, onError, children }) {
   const [importBusy, setImportBusy] = useState(false)
   const [importMode, setImportMode] = useState('keys')   // 'keys' (OAuth1, no browser) | 'oauth2'
   const [keys, setKeys] = useState({ api_key: '', api_secret: '', access_token: '', access_secret: '' })
-  const [authUrl, setAuthUrl] = useState('')   // surfaced so it can be opened in Incognito
-  const pollRef = useRef(null)
-
-  const refresh = () => api.xAccounts()
-    .then((r) => { setAccounts(r.accounts || []); if (r.auth_running) startPolling() })
-    .catch((e) => onError(e.message))
-  useEffect(() => { refresh(); return () => clearInterval(pollRef.current) }, [])
-
-  const startPolling = () => {
-    setConnecting(true)
-    clearInterval(pollRef.current)
-    pollRef.current = setInterval(async () => {
-      try {
-        const r = await api.xAuthPoll()
-        if (r.running) return
-        clearInterval(pollRef.current)
-        setConnecting(false); setAuthUrl('')
-        if (r.result && !r.result.success) onError(r.result.error || 'Authorization failed.')
-        await refresh()
-        onConfigChanged()
-      } catch { /* keep polling */ }
-    }, 2000)
-  }
-
-  const connect = async () => {
-    onError(''); setAuthUrl('')
-    try {
-      const r = await api.xAuthStart()
-      if (!r.ok) { onError(r.message || 'Could not start the X authorization.'); return }
-      setAuthUrl(r.authorize_url || '')
-      startPolling()
-    } catch (e) { onError(e.message) }
-  }
 
   const disconnect = async (acc) => {
     const label = acc.name || acc.id
@@ -1273,28 +1281,13 @@ function XAccountsCard({ onConfigChanged, onError, children }) {
     <Card span={12} className="reveal reveal-d1">
       <div className="row center between">
         <span className="label-sm">X</span>
-        <div className="row center gap-10">
-          <Button variant="ghost" icon="key" onClick={() => setShowImport((v) => !v)}>Paste tokens</Button>
-          <Button variant="primary" icon="x-twitter" brand disabled={connecting} onClick={connect}>
-            {connecting ? 'Waiting for X…' : 'Connect X account'}
-          </Button>
-        </div>
+        <Button variant="ghost" icon="key" onClick={() => setShowImport((v) => !v)}>Paste tokens</Button>
       </div>
       <div className="field__hint" style={{ marginTop: 6 }}>
         Connect an X account once for publishing, news search and community features. Save the app credentials below before connecting. Choose where each style publishes under <strong>Styles</strong>.
       </div>
-      {connecting && authUrl && (
-        <div className="stack gap-10" style={{ marginTop: 12, padding: '12px 14px', background: 'var(--paper-2)', borderRadius: 'var(--r-md)' }}>
-          <div className="field__hint">
-            A browser window opened for X authorization (this grants video-upload permission). If it shows <strong>“redirected you too many times”</strong>, copy this link and open it in an <strong>Incognito/Private window</strong> — a clean session avoids X’s loop, and approving there still finishes the connection here.
-          </div>
-          <input className="input" readOnly value={authUrl} onFocus={(e) => e.target.select()} style={{ fontSize: 11 }} />
-          <div className="row center gap-10 row--wrap">
-            <Button variant="primary" icon="copy" onClick={() => { try { navigator.clipboard.writeText(authUrl) } catch { /* select-and-copy fallback */ } }}>Copy authorize link</Button>
-            <span className="muted" style={{ fontSize: 11.5 }}>Then paste it into a new Incognito window.</span>
-          </div>
-        </div>
-      )}
+      <ChannelSignIn provider="X" label="Connect X account" icon="x-twitter"
+        start={api.xAuthStart} poll={api.xAuthPoll} onConnected={() => { refresh(); onConfigChanged() }} />
       {showImport && (
         <div className="stack gap-10" style={{ marginTop: 12, padding: '12px 14px', background: 'var(--paper-2)', borderRadius: 'var(--r-md)' }}>
           <Segmented value={importMode} onChange={setImportMode} options={[
@@ -1343,7 +1336,8 @@ function XAccountsCard({ onConfigChanged, onError, children }) {
         </div>
       )}
       <div className="stack gap-10 mt-16">
-        {accounts === null && <div className="muted" style={{ fontSize: 13 }}>Checking…</div>}
+        {checkError && <div role="alert">Could not check X accounts. {checkError}</div>}
+        {accounts === null && !checkError && <div className="muted" style={{ fontSize: 13 }}>Checking…</div>}
         {accounts !== null && accounts.length === 0 && (
           <div className="muted" style={{ fontSize: 13 }}>No accounts connected yet — set the X API client ID below, then click <strong>Connect X account</strong>.</div>
         )}
@@ -1352,9 +1346,7 @@ function XAccountsCard({ onConfigChanged, onError, children }) {
             <div className="row center gap-10 row--wrap">
               <Icon name="x-twitter" brand style={{ color: 'var(--accent)' }} />
               <span style={{ fontWeight: 600 }}>{acc.name ? `@${acc.name}` : acc.id}</span>
-              {acc.connected
-                ? <Chip tone="ok" dot>connected</Chip>
-                : <Chip tone="danger" dot title={acc.error}>not connected</Chip>}
+              <ChannelConnection account={acc} />
               {!acc.connected && acc.error && <span className="muted" style={{ fontSize: 11.5 }}>{acc.error}</span>}
               {acc.premium ? <Chip tone="accent">Premium</Chip> : null}
               {acc.engagement_prompt ? <Chip tone="accent">engagement{acc.auto_respond ? ' · auto' : ''}</Chip> : null}
@@ -1438,7 +1430,9 @@ export default function Settings({ meta, setMeta, leaveGuardRef, go }) {
   const [fontInfo, setFontInfo] = useState(null)  // [{path, name}] — host fonts for cover text
   const [fontBundled, setFontBundled] = useState([])  // [{path, name}] — fonts shipped in assets/fonts
   const [engInstall, setEngInstall] = useState({})    // engine key -> install status payload
-  const [tab, setTab] = useState('infra')
+  const [params, setParams] = useHashParams({ tab: 'infra' })
+  const tab = TABS.some((t) => t.id === params.tab) ? params.tab : 'infra'
+  const setTab = (tab) => setParams({ tab })
   const [styleIdx, setStyleIdx] = useState(0)  // selected style in the Styles tab
   const [playlists, setPlaylists] = useState({})  // channel key -> {loading, items:[{id,title}], error}
   const [newOpen, setNewOpen] = useState(false)
@@ -3552,18 +3546,20 @@ export default function Settings({ meta, setMeta, leaveGuardRef, go }) {
           <Card span={12} className="reveal reveal-d2">
             <span className="label-sm">Google API</span>
             <div className="stack gap-22 mt-16">
-              <Field label="Client secrets file" hint="Path to the OAuth client JSON from Google Cloud Console — one app shared by every channel.">
+              <Field label="Client secrets file" hint="Path on the controller to the OAuth client JSON from Google Cloud Console. One client can connect multiple channels.">
                 <input className="input" value={cfg.youtube_client_secrets || ''} onChange={(e) => set('youtube_client_secrets', e.target.value)} />
               </Field>
+              <ChannelCallbackHint platform="youtube" />
             </div>
           </Card>
           {/* ── X (Twitter) accounts (issue #107) ── */}
           <XAccountsCard onConfigChanged={reloadXAccounts} onError={setError}>
             <div className="stack gap-22 mt-16" style={{ borderTop: '1px solid var(--line)', paddingTop: 20 }}>
               <span className="label-sm">App credentials</span>
-              <Field label="Client ID" hint="OAuth 2.0 Client ID from the X developer portal. Register the redirect URI http://127.0.0.1:8723/callback on the app.">
+              <Field label="Client ID" hint="OAuth 2.0 Client ID from the X developer portal.">
                 <input className="input" value={cfg.x_client_id || ''} onChange={(e) => set('x_client_id', e.target.value)} />
               </Field>
+              <ChannelCallbackHint platform="x" />
               <Field label="Client secret" hint="Only for confidential X apps. Leave blank for a public (PKCE-only) app.">
                 <input className="input" type="password" placeholder={cfg.x_client_secret_set ? '•••••••• (saved — leave blank to keep)' : ''} value={cfg.x_client_secret || ''} onChange={(e) => set('x_client_secret', e.target.value)} />
               </Field>

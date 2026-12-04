@@ -126,6 +126,10 @@ as a single-user tool — anyone who can reach port 8001 has full control. Don't
 expose it to untrusted networks. `make tailscale` shares it with your tailnet
 (no app auth, tailnet-only — never public). See [`SECURITY.md`](SECURITY.md).
 
+You can connect publishing accounts in **Settings → Channels** from localhost or
+from your phone over Tailscale HTTPS. For phone sign-in, register the callback URL
+shown there with each provider. [YouTube setup](docs/youtube_setup.md) and [X setup](docs/x_setup.md).
+
 ## Documentation
 
 Everything lives at **[pizzato.github.io/stephen_spielbot](https://pizzato.github.io/stephen_spielbot/)**:

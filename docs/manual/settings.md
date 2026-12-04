@@ -690,14 +690,16 @@ a long noisy one.
 
 ## Channels
 
-Where YouTube channels and X accounts are connected.
+Connect YouTube channels and X accounts here. From a phone on the tailnet, open the HTTPS address printed by `make tailscale` on the controller. Each provider's credentials section shows the exact callback to register for that address.
 
 ### YouTube
 
 **Google API** — the path to your `client_secrets.json`. Setting that up is covered in
 [YouTube setup](../youtube_setup.md).
 
-Then connect channels via OAuth. Each connected channel has:
+Select **Connect channel**, then **Continue to Google**. Approve access in the new tab and return to Settings. A **status unavailable** badge gives the reason Spielbot could not verify the connection, such as a quota limit or a timeout. A **not connected** badge indicates that the credentials need attention.
+
+Each connected channel has the following settings.
 
 | Field | Purpose |
 |---|---|
@@ -713,8 +715,9 @@ Then connect channels via OAuth. Each connected channel has:
 Publishing accounts and optional X news search share this section. LLM web research
 does not use these credentials. Enter the app's **Client ID**
 and, for a confidential client, **Client Secret**, save settings, then use
-**Connect X account** to authorize an account. The client credentials identify the
-app; the connection supplies the account tokens.
+**Connect X account → Continue to X**. Authorize the account in the new tab and return to Settings.
+A rate limit or timeout shows as **status unavailable**. Return to this tab to refresh
+the check after X recovers.
 
 Two import modes are also available: **API keys (no browser)** — key, secret, access
 token, access token secret — or **OAuth 2.0 tokens**. See [X setup](../x_setup.md).
