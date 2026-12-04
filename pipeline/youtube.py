@@ -63,7 +63,7 @@ _quota_blocked_until = 0.0
 def _next_quota_reset() -> float:
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
-    now = datetime.now(ZoneInfo("US/Pacific"))
+    now = datetime.now(ZoneInfo("America/Los_Angeles"))
     reset = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
     return reset.timestamp()
 
