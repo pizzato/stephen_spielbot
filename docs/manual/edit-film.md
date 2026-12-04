@@ -22,6 +22,8 @@ Whole-film changes.
 The **title** (with a regenerate button) and the description that publishing will use.
 Also **Approve** when the film is held by the [approval gate](settings.md#publishing-schedule),
 **Publish** to open [Publishing](publishing.md), and **Delete**.
+For a published film, **View on YouTube** and **View on X** appear beside **Publish**
+for each platform with a saved link. Each opens the published post in a new tab.
 
 ### Clean up working files
 
