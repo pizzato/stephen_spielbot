@@ -146,7 +146,8 @@ the format does to the render.
   both songs. In Suno, Spielbot files them in the **Stephen Spielbot** workspace and
   the playlist named after the film's Style. Choose **Play on Suno** to audition each take; the MCP
   service does not provide an embedded audio stream. Open **Generate on Suno** again
-  after a completed batch to add another pair and keep the earlier previews.
+  after a completed batch to add another pair. The preview list follows submission
+  order, oldest batch first, and keeps each pair together.
   **Use this take** imports only that song and
   selects it for the film. Downloading the chosen song also gives it a thumbs-up in Suno.
   The song then appears in the saved version strip. Importing

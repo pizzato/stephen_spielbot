@@ -242,9 +242,11 @@ def _public_takes(state: dict) -> list[dict]:
 
 
 def list_suno_takes(work_dir: Path) -> list[dict]:
+    paths = sorted((Path(work_dir) / 'suno_requests').glob('*/request.json'))
+    states = [json.loads(path.read_text()) for path in paths]
+    states.sort(key=lambda state: state['submitted_at'])
     takes = []
-    for path in sorted((Path(work_dir) / 'suno_requests').glob('*/request.json')):
-        state = json.loads(path.read_text())
+    for state in states:
         takes.extend(_public_takes(state))
     imported = {v.get('remote_id'): v for v in music_history.history(work_dir)['versions']
                 if v.get('provider') == 'suno'}

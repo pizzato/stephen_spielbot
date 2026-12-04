@@ -191,7 +191,8 @@ configure the generation. Sound is prefilled with
 a shorter, editable version when the music prompt exceeds 1,000 characters.
 **Generate two takes**
 files both previews in the **Stephen Spielbot** workspace and the film's Style
-playlist in Suno. **Use this take** downloads and likes the chosen song. Suno generation is manual only;
+playlist in Suno. Spielbot lists preview batches in submission order, oldest first.
+**Use this take** downloads and likes the chosen song. Suno generation is manual only;
 automatic music generation, including scoring during rendering, always uses MiniMax
 Music 3. An already imported soundtrack is reused.
 When Suno charges for downloads, importing a take can use one download credit,
