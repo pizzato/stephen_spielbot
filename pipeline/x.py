@@ -1,8 +1,8 @@
 """X (Twitter) API v2 integration for Stephen Spielbot (issue #107).
 
 Mirrors ``pipeline/youtube.py`` for X:
-- OAuth 2.0 Authorization Code + PKCE (user context, with a fixed loopback
-  redirect server), token storage + refresh
+- OAuth 2.0 Authorization Code + PKCE (user context, with a loopback
+  or registered HTTPS callback), token storage + refresh
 - Premium detection (decides whether long videos can be posted)
 - Chunked video upload + posting a tweet
 - Mentions fetching + replying (added in the comments phase)
@@ -21,20 +21,24 @@ from __future__ import annotations
 
 import base64
 import concurrent.futures
+from collections import defaultdict
 import hashlib
 import json
 import logging
+import os
 import re
 import secrets
 import subprocess
+import tempfile
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import urlencode, urlsplit
 
 import requests
+
+from pipeline.oauth_callback import OAuthCallback
 
 logger = logging.getLogger("video_gen")
 
@@ -74,7 +78,6 @@ SCOPES = ["tweet.read", "tweet.write", "users.read", "media.write", "offline.acc
 # callback URL to be pre-registered EXACTLY in the developer portal. Register
 # this value on the X app and we bind the same port locally (RFC 8252).
 REDIRECT_PORT = 8723
-REDIRECT_URI = f"http://127.0.0.1:{REDIRECT_PORT}/callback"
 
 # X video limits for a standard (non-Premium) account. Premium lifts these
 # dramatically (hours / many GB), so they only gate non-Premium posting.
@@ -95,6 +98,7 @@ DEFAULT_ACCOUNT_KEY = "default"
 # ── Auth status cache (avoids a live API call on every tab visit) ─────────────
 _auth_cache: dict[str, dict] = {}
 _AUTH_CACHE_TTL = 60.0
+_token_locks = defaultdict(threading.RLock)
 
 
 def _token_path(account: str = "") -> Path:
@@ -109,7 +113,7 @@ def _token_path(account: str = "") -> Path:
 
 # ── Token storage + refresh ────────────────────────────────────────────────────
 
-def _load_token(account: str = "") -> dict | None:
+def _load_token(account: str = "", *, raise_on_error=False) -> dict | None:
     """Read the stored token dict for an account, or None if not connected."""
     path = _token_path(account)
     if not path.exists():
@@ -117,6 +121,8 @@ def _load_token(account: str = "") -> dict | None:
     try:
         return json.loads(path.read_text())
     except Exception as exc:
+        if raise_on_error and isinstance(exc, OSError) and not isinstance(exc, FileNotFoundError):
+            raise
         logger.warning("Failed to load X token: %s", exc)
         return None
 
@@ -124,8 +130,20 @@ def _load_token(account: str = "") -> dict | None:
 def _save_token(account: str, token: dict) -> None:
     path = _token_path(account)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(token, indent=2))
-    path.chmod(0o600)
+    with _token_locks[path]:
+        fd, tmp = tempfile.mkstemp(dir=path.parent)
+        try:
+            with os.fdopen(fd, "w") as fh:
+                json.dump(token, fh, indent=2)
+            os.replace(tmp, path)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+
+
+def _remove_token(account: str) -> None:
+    path = _token_path(account)
+    with _token_locks[path]:
+        path.unlink(missing_ok=True)
 
 
 def _token_auth(client_id: str, client_secret: str):
@@ -133,7 +151,7 @@ def _token_auth(client_id: str, client_secret: str):
     return (client_id, client_secret) if client_secret else None
 
 
-def _refresh_token(client_id: str, client_secret: str, token: dict) -> dict | None:
+def _refresh_token(client_id: str, client_secret: str, token: dict, *, raise_on_error=False) -> dict | None:
     """Exchange a refresh token for a fresh access token. Returns the merged
     token dict (preserving identity fields) or None on failure."""
     rt = token.get("refresh_token")
@@ -145,7 +163,11 @@ def _refresh_token(client_id: str, client_secret: str, token: dict) -> dict | No
                           auth=_token_auth(client_id, client_secret), timeout=30)
         r.raise_for_status()
         fresh = r.json()
+        if not fresh.get("access_token"):
+            raise ValueError("X did not return a refreshed access token.")
     except Exception as exc:
+        if raise_on_error:
+            raise
         logger.warning("Failed to refresh X token: %s", exc)
         return None
     merged = {**token, **fresh}
@@ -156,38 +178,46 @@ def _refresh_token(client_id: str, client_secret: str, token: dict) -> dict | No
     return merged
 
 
-def _bearer(client_id: str, client_secret: str, account: str = "") -> str | None:
+def _bearer(client_id: str, client_secret: str, account: str = "", *,
+            raise_on_error=False, rejected_access="") -> str | None:
     """Return a valid access token for an account, refreshing + persisting if the
     stored one has expired. None if not connected or refresh fails."""
-    token = _load_token(account)
-    if not token or not token.get("access_token"):
-        return None
-    if token.get("expires_at", 0) > time.time():
-        return token["access_token"]
-    refreshed = _refresh_token(client_id, client_secret, token)
-    if not refreshed:
-        return None
-    _save_token(account, refreshed)
-    return refreshed.get("access_token")
+    # X rotates refresh tokens. One request per account may exchange a given
+    # token; subsequent callers use the newly saved credentials.
+    with _token_locks[_token_path(account)]:
+        token = _load_token(account, raise_on_error=raise_on_error)
+        if not token or not token.get("access_token"):
+            return None
+        if token.get("expires_at", 0) > time.time() and token["access_token"] != rejected_access:
+            return token["access_token"]
+        refreshed = _refresh_token(client_id, client_secret, token, raise_on_error=raise_on_error)
+        if not refreshed:
+            return None
+        _save_token(account, refreshed)
+        return refreshed.get("access_token")
 
 
-def _account_auth(client_id: str, client_secret: str, account: str = "") -> dict | None:
+def _account_auth(client_id: str, client_secret: str, account: str = "", *, raise_on_error=False) -> dict | None:
     """Resolve how to authenticate requests for an account: OAuth 1.0a user keys
     (no-browser — pasted API key/secret + access token/secret) or a refreshed
     OAuth 2.0 bearer token. Returns {"oauth1": <OAuth1>} or {"bearer": <token>},
     or None if not connected."""
-    token = _load_token(account)
+    token = _load_token(account, raise_on_error=raise_on_error)
     if not token:
         return None
     if token.get("auth") == "oauth1":
+        if not all(token.get(k) for k in ("api_key", "api_secret", "access_token", "access_secret")):
+            return None
         try:
             from requests_oauthlib import OAuth1
         except Exception as exc:
+            if raise_on_error:
+                raise
             logger.warning("requests_oauthlib unavailable for OAuth1: %s", exc)
             return None
         return {"oauth1": OAuth1(token.get("api_key", ""), token.get("api_secret", ""),
                                  token.get("access_token", ""), token.get("access_secret", ""))}
-    access = _bearer(client_id, client_secret, account)
+    access = _bearer(client_id, client_secret, account, raise_on_error=raise_on_error)
     return {"bearer": access} if access else None
 
 
@@ -239,7 +269,7 @@ def _fetch_me(auth: dict) -> dict:
 # ── Auth status ─────────────────────────────────────────────────────────────────
 
 def _clear_auth_cache(account: str = "") -> None:
-    _auth_cache.pop((account or "").strip() or DEFAULT_ACCOUNT_KEY, None)
+    _auth_cache[(account or "").strip() or DEFAULT_ACCOUNT_KEY] = {}
 
 
 def check_auth_status(client_id: str, client_secret: str = "",
@@ -249,50 +279,85 @@ def check_auth_status(client_id: str, client_secret: str = "",
     Cached for _AUTH_CACHE_TTL seconds to keep the UI responsive; pass force=True
     after connect/disconnect to bypass.
     """
-    if not client_id:
-        return {"connected": False, "account_name": "", "account_id": "",
-                "premium": False, "error": "X API client ID not configured (see Settings → X)."}
+    def status(state, error="", name="", account_id="", premium=False):
+        return {"status": state, "connected": state == "connected", "account_name": name,
+                "account_id": account_id, "premium": premium, "error": error}
+
     cache_key = (account or "").strip() or DEFAULT_ACCOUNT_KEY
     now = time.time()
     cached = _auth_cache.get(cache_key)
-    if (not force and cached is not None and cached["cid"] == client_id
+    if (not force and cached and cached["cid"] == client_id
             and (now - cached["ts"]) < _AUTH_CACHE_TTL):
         return cached["result"]
 
     def _full_check() -> dict:
-        auth = _account_auth(client_id, client_secret, account)
+        missing_client = "Set the X client ID in Settings → Channels to refresh this account."
+        token = _load_token(account, raise_on_error=True)
+        if (token and token.get("auth") != "oauth1" and not client_id and token.get("refresh_token")
+                and token.get("expires_at", 0) <= time.time()):
+            return status("unverified", missing_client)
+        auth = _account_auth(client_id, client_secret, account, raise_on_error=True)
         if not auth:
-            return {"connected": False, "account_name": "", "account_id": "",
-                    "premium": False, "error": "Not authenticated — click Connect X"}
-        me = _fetch_me(auth)
+            return status("disconnected", "No usable X credentials. Connect this account in Settings → Channels.")
+        try:
+            me = _fetch_me(auth)
+        except requests.HTTPError as exc:
+            # An access token can expire before its recorded deadline. Try the
+            # saved grant once before asking the user to sign in again.
+            if (exc.response is None or exc.response.status_code != 401
+                    or "bearer" not in auth or not (token or {}).get("refresh_token")):
+                raise
+            if not client_id:
+                return status("unverified", missing_client)
+            access = _bearer(client_id, client_secret, account, raise_on_error=True,
+                             rejected_access=auth["bearer"])
+            if not access:
+                raise
+            me = _fetch_me(_bearer_auth(access))
         data = me.get("data", {})
-        token = _load_token(account) or {}
+        account_id = data.get("id")
+        if not account_id:
+            return status("unverified", "X did not return an account identity. Spielbot will retry.")
+        expected = cache_key if cache_key.isdigit() else (token or {}).get("account_id")
+        if expected and expected != account_id:
+            return status("disconnected", "The saved login belongs to a different X account. Reconnect this account.")
         premium = _premium_from_me(me)
-        # Cache identity + premium back onto the token so URLs/limits don't need a
-        # live call on every post.
-        if data:
-            token.update({"account_id": data.get("id", token.get("account_id", "")),
-                          "username": data.get("username", token.get("username", "")),
-                          "premium": premium})
-            _save_token(account, token)
-        return {"connected": True,
-                "account_name": data.get("username", token.get("username", "")),
-                "account_id": data.get("id", token.get("account_id", "")),
-                "premium": premium, "error": ""}
+        identity = {"account_id": account_id, "username": data.get("username", ""), "premium": premium}
+        # Keep posting metadata fresh, without changing a new login or
+        # recreating a token removed while X was responding.
+        with _token_locks[_token_path(account)]:
+            current = _load_token(account, raise_on_error=True)
+            if token and current == token and any(current.get(k) != v for k, v in identity.items()):
+                _save_token(account, {**current, **identity})
+        return status("connected", name=identity["username"], account_id=account_id, premium=premium)
 
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     future = pool.submit(_full_check)
     try:
         result = future.result(timeout=8)
     except concurrent.futures.TimeoutError:
-        result = {"connected": False, "account_name": "", "account_id": "",
-                  "premium": False, "error": "Connection check timed out — check your network"}
-    except Exception as exc:
-        result = {"connected": False, "account_name": "", "account_id": "",
-                  "premium": False, "error": str(exc)[:300]}
+        result = status("unverified", "X connection check timed out. Spielbot will retry.")
+    except requests.HTTPError as exc:
+        response = exc.response
+        code = response.status_code if response is not None else 0
+        try:
+            provider_error = response.json().get("error") if response is not None else None
+        except (AttributeError, ValueError):
+            provider_error = None
+        if provider_error == "invalid_grant" or (code == 401 and response.url != TOKEN_URL):
+            result = status("disconnected", "X rejected the saved credentials. Reconnect this account.")
+        elif code == 429:
+            result = status("unverified", "X rate-limited the connection check. Spielbot will retry.")
+        elif provider_error == "invalid_client" or (code == 401 and response.url == TOKEN_URL):
+            result = status("unverified", "Check the X app credentials in Settings → Channels to refresh this account.")
+        else:
+            result = status("unverified", "Could not verify the account with X. Spielbot will retry.")
+    except Exception:
+        result = status("unverified", "Could not verify the account with X. Spielbot will retry.")
     finally:
         pool.shutdown(wait=False)
-    _auth_cache[cache_key] = {"result": result, "ts": now, "cid": client_id}
+    if _auth_cache.get(cache_key) is cached:
+        _auth_cache[cache_key] = {"result": result, "ts": now, "cid": client_id}
     return result
 
 
@@ -306,155 +371,112 @@ def _pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
-class _RedirectHandler(BaseHTTPRequestHandler):
-    """Captures the OAuth redirect (?code=&state=) on the fixed loopback port."""
-    code: str | None = None
-    state: str | None = None
-    error: str | None = None
-
-    def do_GET(self):  # noqa: N802
-        parsed = urlparse(self.path)
-        if parsed.path != "/callback":
-            self.send_response(404)
-            self.end_headers()
-            return
-        q = parse_qs(parsed.query)
-        _RedirectHandler.code = (q.get("code") or [None])[0]
-        _RedirectHandler.state = (q.get("state") or [None])[0]
-        _RedirectHandler.error = (q.get("error") or [None])[0]
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html")
-        self.end_headers()
-        self.wfile.write(
-            b"<html><body style='font-family:sans-serif'>"
-            b"<h2>Stephen Spielbot \xe2\x80\x94 X account connected.</h2>"
-            b"<p>You can close this tab and return to the app.</p></body></html>")
-
-    def log_message(self, *args):  # silence default request logging
-        pass
-
-
-def _capture_redirect(expected_state: str, timeout: float = 300.0) -> str:
-    """Serve the loopback callback once and return the auth code. Raises on
-    error, state mismatch, or timeout."""
-    _RedirectHandler.code = _RedirectHandler.state = _RedirectHandler.error = None
-    server = HTTPServer(("127.0.0.1", REDIRECT_PORT), _RedirectHandler)
-    server.timeout = 1.0
-    deadline = time.time() + timeout
-    try:
-        while (_RedirectHandler.code is None and _RedirectHandler.error is None
-               and time.time() < deadline):
-            server.handle_request()
-    finally:
-        server.server_close()
-    if _RedirectHandler.error:
-        raise RuntimeError(f"Authorization denied: {_RedirectHandler.error}")
-    if _RedirectHandler.code is None:
-        raise RuntimeError("Timed out waiting for X authorization.")
-    if expected_state and _RedirectHandler.state != expected_state:
-        raise RuntimeError("OAuth state mismatch — possible CSRF; aborted.")
-    return _RedirectHandler.code
-
-
 class _AuthFlow:
     def __init__(self):
-        self.running = False
+        self._lock = threading.Lock()
+        self._callback: OAuthCallback | None = None
+        self._authorize_url = ""
+        self._origin = ""
         self.result: dict | None = None
-        self.authorize_url = ""
-        self._thread: threading.Thread | None = None
 
-    def start(self, client_id: str, client_secret: str = "", finalize=None) -> str:
-        """Run the OAuth2 PKCE flow in a background thread. After login, the
-        authorized account is identified via /2/users/me and
-        ``finalize(account_id, username)`` (if given) decides the storage key.
-
-        The authorize URL is built here (synchronously) and exposed as
-        ``self.authorize_url`` so the UI can offer it for an Incognito window —
-        the local callback listener catches the redirect regardless of which
-        browser completes the consent, sidestepping X's logged-in redirect loop."""
-        if self.running:
-            return "Auth flow already in progress — check your browser."
+    def start(self, client_id: str, client_secret: str = "", finalize=None, origin: str = "",
+              open_browser: bool = False) -> dict:
         if not client_id:
-            return "Error: X API client ID not configured (see Settings → X)."
-        self.result = None
-        self.running = True
-        verifier, challenge = _pkce_pair()
-        state = secrets.token_urlsafe(24)
-        self.authorize_url = AUTHORIZE_URL + "?" + urlencode({
-            "response_type": "code",
-            "client_id": client_id,
-            "redirect_uri": REDIRECT_URI,
-            "scope": " ".join(SCOPES),
-            "state": state,
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
-        })
+            return {"ok": False, "message": "X API client ID not configured (see Settings → Channels)."}
+        with self._lock:
+            if self._callback:
+                return {"ok": False, "message": "An X sign-in is already in progress."}
+            local = not origin or urlsplit(origin).hostname in ("localhost", "127.0.0.1", "::1")
+            callback = OAuthCallback("/callback", REDIRECT_PORT if local else None)
+            redirect_uri = callback.local_uri if local else origin + "/api/x/auth/callback"
+            verifier, challenge = _pkce_pair()
+            url = AUTHORIZE_URL + "?" + urlencode({
+                "response_type": "code", "client_id": client_id, "redirect_uri": redirect_uri,
+                "scope": " ".join(SCOPES), "state": callback.state, "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            })
+            self._callback = callback
+            self._authorize_url = url
+            self._origin = origin
+            self.result = None
+            threading.Thread(target=self._run, args=(callback, client_id, client_secret,
+                             redirect_uri, verifier, finalize), daemon=True).start()
+        if open_browser and local:
+            import webbrowser
+            webbrowser.open(url)
+        return {"ok": True, "message": "Continue to X to connect your account.",
+                "authorize_url": url, "origin": origin}
 
-        def _run():
-            try:
-                import webbrowser
-                webbrowser.open(self.authorize_url)
-                code = _capture_redirect(state)
-                # Exchange the code for tokens.
-                resp = requests.post(TOKEN_URL, data={
-                    "grant_type": "authorization_code",
-                    "code": code,
-                    "redirect_uri": REDIRECT_URI,
-                    "code_verifier": verifier,
-                    "client_id": client_id,
-                }, auth=_token_auth(client_id, client_secret), timeout=30)
-                resp.raise_for_status()
-                token = resp.json()
-                token["expires_at"] = time.time() + int(token.get("expires_in", 7200)) - 60
-                # Identify the account.
-                account_id, username, premium = "", "", False
-                try:
-                    me = _fetch_me(_bearer_auth(token["access_token"]))
-                    data = me.get("data", {})
-                    account_id = data.get("id", "")
-                    username = data.get("username", "")
-                    premium = _premium_from_me(me)
-                except Exception as exc:
-                    logger.warning("Could not resolve X identity after auth: %s", exc)
-                token.update({"account_id": account_id, "username": username, "premium": premium})
-                key = account_id
-                if finalize is not None:
-                    try:
-                        key = finalize(account_id, username) or key
-                    except Exception as exc:
-                        logger.warning("X finalize callback failed: %s", exc)
+    def _run(self, callback, client_id, client_secret, redirect_uri, verifier, finalize):
+        try:
+            code = callback.wait()
+            resp = requests.post(TOKEN_URL, data={
+                "grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri,
+                "code_verifier": verifier, "client_id": client_id,
+            }, auth=_token_auth(client_id, client_secret), timeout=30)
+            resp.raise_for_status()
+            token = resp.json()
+            token["expires_at"] = time.time() + int(token.get("expires_in", 7200)) - 60
+            me = _fetch_me(_bearer_auth(token["access_token"]))
+            data = me.get("data", {})
+            account_id = data.get("id", "")
+            if not account_id:
+                raise RuntimeError("X could not identify the selected account. Try connecting again.")
+            username = data.get("username", "")
+            premium = _premium_from_me(me)
+            token.update({"account_id": account_id, "username": username, "premium": premium})
+            with self._lock:
+                if self._callback is not callback:
+                    return
+                key = finalize(account_id, username) if finalize else account_id
+                if not key:
+                    raise RuntimeError("Could not save the X account settings.")
                 _save_token(key, token)
                 _clear_auth_cache(key)
-                self.result = {"success": True, "error": "", "account": key,
-                               "account_id": account_id, "account_name": username,
-                               "premium": premium}
-            except Exception as exc:
-                self.result = {"success": False, "error": str(exc)[:300]}
-            finally:
-                self.running = False
+            result = {"success": True, "error": "", "account": key,
+                      "account_id": account_id, "account_name": username, "premium": premium}
+        except Exception as exc:
+            result = {"success": False, "error": str(exc)[:300]}
+        with self._lock:
+            if self._callback is callback:
+                self.result = result
+                self._callback = None
 
-        self._thread = threading.Thread(target=_run, daemon=True)
-        self._thread.start()
-        return "Browser opened — complete the X authorization in your browser."
+    def complete_web(self, state: str, code: str, error: str):
+        with self._lock:
+            if self._callback is None or self._callback.local_uri:
+                raise ValueError("No pending web sign-in.")
+            self._callback.receive(state, code, error)
+
+    def poll(self):
+        with self._lock:
+            active = self._callback is not None
+            url = self._authorize_url if active and not self._callback.received else ""
+            return {"running": active, "result": self.result,
+                    "authorize_url": url, "origin": self._origin if active else ""}
 
     def disconnect(self, account: str = ""):
-        path = _token_path(account)
-        if path.exists():
-            path.unlink()
-        self.result = None
-        self.running = False
+        with self._lock:
+            if self._callback:
+                self._callback.close()
+                self._callback = None
+            _remove_token(account)
+            self.result = None
 
 
 _auth_flow = _AuthFlow()
 
 
-def start_auth_flow(client_id: str, client_secret: str = "", finalize=None) -> str:
-    return _auth_flow.start(client_id, client_secret, finalize=finalize)
+def start_auth_flow(client_id: str, client_secret: str = "", finalize=None, **kwargs) -> dict:
+    return _auth_flow.start(client_id, client_secret, finalize=finalize, **kwargs)
+
+
+def complete_web_auth(state: str, code: str, error: str):
+    _auth_flow.complete_web(state, code, error)
 
 
 def poll_auth_flow() -> dict:
-    return {"running": _auth_flow.running, "result": _auth_flow.result,
-            "authorize_url": _auth_flow.authorize_url}
+    return _auth_flow.poll()
 
 
 def disconnect_x(account: str = ""):

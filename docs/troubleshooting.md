@@ -244,18 +244,16 @@ Check, in order:
 
 ### YouTube or X authentication fails
 
-Re-run the OAuth connect from **Settings → Channels**. Tokens are per channel, stored as
-`~/.config/video-generator/*_token.json`. Full setup: [YouTube](youtube_setup.md),
-[X](x_setup.md).
+In **Settings → Channels**, read the message beside the account. For YouTube, **status unavailable** means the channel check could not finish. Check again after the reported quota or network issue clears. If credentials have expired or access was revoked, select **Connect channel** and choose the same channel during consent.
+
+On a phone, open the controller's Tailscale HTTPS address. Register the callback shown in Settings with the provider. Google needs a **Web application** client and its updated JSON on the controller. After connecting, tap **Continue to Google** or **Continue to X**, approve access and return to Settings. [YouTube setup](youtube_setup.md) and [X setup](x_setup.md).
 
 ### YouTube says `quotaExceeded` (403)
 
-The YouTube Data API allows 10,000 quota units per day for the whole Google Cloud
-project, shared across every connected channel. Uploads are the big spender
-(1,600 units each, plus 400 per caption track); comment sweeps cost a couple of
-units per channel per sweep, which adds up if they run often. When the quota runs
-out the backend backs off all YouTube calls until the quota resets at midnight US
-Pacific time — channel management and publishing recover on their own after that.
+YouTube quotas apply to the Google Cloud project shared by the connected channels.
+Check which quota was reached in Google Cloud Console. Spielbot backs off when it
+detects an exhausted daily quota and retries after midnight Pacific time.
+See the [YouTube Data API quota costs](https://developers.google.com/youtube/data/determine_quota_cost).
 To spend less, raise **Minutes between comment sweeps** in
 [Settings → Automation](manual/settings.md#youtube-automation), upload fewer
 caption languages, or request a bigger quota in the Google Cloud Console.

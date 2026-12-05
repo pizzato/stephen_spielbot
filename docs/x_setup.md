@@ -12,8 +12,8 @@ replies, analytics) requires a paid tier — see [Limits](#limits).
 3. In the app's **User authentication settings**, click **Set up**:
    - App permissions: **Read and write**
    - Type of App: **Native App** (public client with PKCE)
-   - Callback URI: `http://127.0.0.1:8723/callback` — must match **exactly**;
-     the app runs a one-shot local listener on that port during connect
+   - For sign-in on the controller at localhost, register `http://127.0.0.1:8723/callback` as a callback URI.
+   - For sign-in from a phone, run `make tailscale` on the controller and open the printed HTTPS address on the phone while connected to the tailnet. Under **Settings → Channels → X**, copy the callback URL shown beneath **Client ID**. Add that exact URL to the X app, for example `https://<machine>.<tailnet>.ts.net/api/x/auth/callback`. You can register both callbacks.
    - Website URL: anything valid (e.g. your channel URL)
 
 ## Step 2 — Enter the client credentials
@@ -26,10 +26,12 @@ replies, analytics) requires a paid tier — see [Limits](#limits).
 ## Step 3 — Connect an account
 
 1. Save settings, then click **Connect X account** under **Settings → Channels → X**
-2. A browser window opens on x.com — authorize the app while logged in to the
-   account you want to post from
-3. The local callback catches the redirect and stores the token at
-   `~/.config/video-generator/x_token_<account>.json`
+2. Tap **Continue to X**. In the new tab on your device, authorize the account you want to post from. If X redirects repeatedly, open the link in a private tab.
+3. Return to Settings to see the connected account. Spielbot stores its token on the controller at `~/.config/video-generator/x_token_<account>.json`.
+
+If X reports a rate limit or the connection check times out, the account shows
+**status unavailable**. Return to Settings after access recovers to check again.
+If X rejects the saved credentials, reconnect the account.
 
 Repeat for extra accounts, then map each **style** to its X account in the
 style's settings. After a reconnect, re-check that mapping — accounts are

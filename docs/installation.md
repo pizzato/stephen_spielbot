@@ -226,6 +226,12 @@ process on port 8001. `make install` builds it; these targets manage it afterwar
 tailnet-only HTTPS, so you can drive it from your phone. Turn it off with
 `tailscale serve reset`.
 
+Open **Settings → Channels** at that HTTPS address to connect a publishing account
+from your phone. Register each provider's displayed callback URL once. Google needs
+a Web application OAuth client for this address. A Desktop app client can still
+connect channels from localhost on the controller. [YouTube setup](youtube_setup.md)
+and [X setup](x_setup.md).
+
 Never expose it publicly — [there is no authentication](security.md).
 
 ## Resetting parts of the install

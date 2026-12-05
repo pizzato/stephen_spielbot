@@ -442,7 +442,7 @@ export const api = {
   ytChannels: () => req('GET', '/youtube/channels'),
   ytPlaylists: (channel) => req('GET', '/youtube/playlists' + (channel ? `?channel=${encodeURIComponent(channel)}` : '')),
   ytVideosBulk: (body) => req('POST', '/youtube/videos/bulk', body),
-  ytAuthStart: () => req('POST', '/youtube/auth/start'),
+  ytAuthStart: () => req('POST', '/youtube/auth/start', { origin: window.location.origin }),
   ytAuthPoll: () => req('POST', '/youtube/auth/poll'),
   ytDisconnect: (channel) => req('POST', '/youtube/disconnect', { channel: channel || '' }),
   ytChannelSettings: (id, fields) => req('POST', '/youtube/channels/settings', { id, ...fields }),
@@ -466,7 +466,7 @@ export const api = {
 
   // X (Twitter) — mirrors the YouTube account/auth/post methods (issue #107).
   xAccounts: () => req('GET', '/x/accounts'),
-  xAuthStart: () => req('POST', '/x/auth/start'),
+  xAuthStart: () => req('POST', '/x/auth/start', { origin: window.location.origin }),
   xAuthPoll: () => req('POST', '/x/auth/poll'),
   xImportTokens: (accessToken, refreshToken) => req('POST', '/x/auth/import', { access_token: accessToken, refresh_token: refreshToken || '' }),
   xImportKeys: (keys) => req('POST', '/x/auth/import-keys', keys),

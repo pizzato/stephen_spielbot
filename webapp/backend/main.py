@@ -31,7 +31,7 @@ from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import AfterValidator, BaseModel, Field
 
@@ -12368,10 +12368,10 @@ def badges() -> dict:
         }
         waiting_channels.discard("")
         if waiting_channels:
-            names = {c.get("id"): c.get("name") for c in (gapp.load_config().get("youtube_channels") or [])}
-            secrets = _client_secrets_path()
+            cfg = gapp.load_config()
+            names = {c.get("id"): c.get("name") for c in (cfg.get("youtube_channels") or [])}
             for ch in waiting_channels:
-                if not yt.check_auth_status(secrets, channel=ch).get("connected"):
+                if _youtube_channel_status(ch, cfg)["status"] == "disconnected":
                     yt_disconnected.append({"channel": ch, "name": names.get(ch) or ch})
     except Exception:
         pass
@@ -12536,9 +12536,47 @@ def _call_matching(fn, **available):
     return fn(**{k: v for k, v in available.items() if k in params})
 
 
-def _client_secrets_path() -> str:
-    p = gapp.load_config().get("youtube_client_secrets", "")
+def _client_secrets_path(cfg: dict | None = None) -> str:
+    p = (cfg if cfg is not None else gapp.load_config()).get("youtube_client_secrets", "")
     return str(Path(p).expanduser()) if p else ""
+
+
+class ChannelAuthStartBody(BaseModel):
+    origin: str
+
+
+def _channel_auth_origin(body: ChannelAuthStartBody | None, request: Request) -> str:
+    origin = body.origin if body else str(request.base_url).rstrip("/")
+    if request.headers.get("origin", origin) != origin:
+        raise HTTPException(400, "Start sign-in from the Spielbot tab.")
+    try:
+        url = urllib.parse.urlsplit(origin)
+        if (url.scheme not in ("http", "https") or not url.hostname or
+                url.username is not None or url.password is not None or
+                url.path or url.query or url.fragment or
+                not re.fullmatch(r"[A-Za-z0-9.\[\]:-]+", url.netloc)):
+            raise ValueError
+        url.port  # also reject invalid ports
+    except ValueError:
+        raise HTTPException(400, "Open Spielbot at its local or Tailscale HTTPS address.")
+    if url.scheme == "http" and url.hostname not in ("localhost", "127.0.0.1", "::1"):
+        raise HTTPException(400, "For phone sign-in, open Spielbot at its Tailscale HTTPS address. "
+                                 "Run make tailscale on the server to see that address.")
+    return origin
+
+
+def _channel_auth_callback(request: Request, complete) -> Response:
+    query = request.query_params
+    # Uvicorn writes its access log at response start. Strip the one-time code
+    # and state from the request scope as soon as the parameters are parsed.
+    request.scope["query_string"] = b""
+    try:
+        complete(query.get("state", ""), query.get("code", ""), query.get("error", ""))
+        status, message = 200, "Return to Spielbot to see the sign-in result. You can close this tab."
+    except ValueError:
+        status, message = 400, "Invalid or expired sign-in. Return to Spielbot and start again."
+    return Response(message, status_code=status, media_type="text/plain",
+                    headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
 # ── Multi-channel support (issue #22) ────────────────────────────────────────
@@ -12593,6 +12631,13 @@ def _video_language_for_work_dir(wd: Path, fallback: str) -> str:
     return fallback
 
 
+def _youtube_channel_status(channel: str, cfg: dict) -> dict:
+    key = channel or yt.DEFAULT_CHANNEL_KEY
+    expected_id = next((c.get("channel_id") for c in (cfg.get("youtube_channels") or [])
+                        if c.get("id") == key), "")
+    return yt.check_auth_status(_client_secrets_path(cfg), channel=channel, expected_channel_id=expected_id)
+
+
 @api.get("/api/youtube/channels")
 def yt_channels() -> dict:
     """Configured channels with live connection status, for Settings/Publish.
@@ -12601,20 +12646,31 @@ def yt_channels() -> dict:
     them — that is how the migrated legacy "default" entry learns who it is.
     """
     cfg = gapp.load_config()
-    secrets = _client_secrets_path()
-    out, dirty = [], False
+    out, backfills = [], {}
     for entry in (cfg.get("youtube_channels") or []):
-        st = yt.check_auth_status(secrets, channel=entry["id"])
+        st = _youtube_channel_status(entry["id"], cfg)
         if st.get("connected") and st.get("channel_id"):
             if (entry.get("name") != st["channel_name"]
                     or entry.get("channel_id") != st["channel_id"]):
-                entry["name"] = st["channel_name"]
-                entry["channel_id"] = st["channel_id"]
-                dirty = True
-        out.append({**entry, "connected": bool(st.get("connected")),
+                identity = {"name": st["channel_name"], "channel_id": st["channel_id"]}
+                backfills[entry["id"]] = (entry, identity)
+                entry = {**entry, **identity}
+        out.append({**entry, "status": st["status"], "connected": bool(st.get("connected")),
                     "error": st.get("error", "")})
-    if dirty:
-        gapp.save_config(cfg)
+    if backfills:
+        # Several network checks can run while the user edits a setting or
+        # connects another channel. Only backfill entries still present with
+        # the same identity, and preserve newer settings.
+        latest = gapp.load_config()
+        dirty = False
+        for current in (latest.get("youtube_channels") or []):
+            if current["id"] in backfills:
+                previous, identity = backfills[current["id"]]
+                if all(current.get(k) == previous.get(k) for k in identity):
+                    current.update(identity)
+                    dirty = True
+        if dirty:
+            gapp.save_config(latest)
     return {"channels": out, "auth_running": yt.poll_auth_flow().get("running", False)}
 
 
@@ -12658,9 +12714,10 @@ def _finalize_new_channel(channel_id: str, channel_name: str) -> str:
 @api.get("/api/youtube/auth")
 def yt_auth_status(channel: str = Query("")) -> dict:
     try:
-        return yt.check_auth_status(_client_secrets_path(), channel=channel)
-    except Exception as e:
-        return {"connected": False, "channel_name": "", "error": str(e)[:200]}
+        return _youtube_channel_status(channel, gapp.load_config())
+    except Exception:
+        return {"status": "unverified", "connected": False, "channel_name": "", "channel_id": "",
+                "error": "Could not verify the channel with YouTube. Spielbot will retry."}
 
 
 @api.get("/api/youtube/playlists")
@@ -12673,13 +12730,22 @@ def yt_playlists(channel: str = Query("")) -> dict:
 
 
 @api.post("/api/youtube/auth/start")
-def yt_auth_start() -> dict:
-    """Start the OAuth flow that connects a (new or re-connected) channel."""
+def yt_auth_start(request: Request, body: ChannelAuthStartBody | None = None) -> dict:
+    """Start Google sign-in for the device viewing Settings."""
+    origin = _channel_auth_origin(body, request)
     try:
-        msg = yt.start_auth_flow(_client_secrets_path(), finalize=_finalize_new_channel)
-        return {"ok": not msg.startswith("Error"), "message": msg}
-    except Exception as e:
-        raise HTTPException(503, str(e).splitlines()[0][:200])
+        return yt.start_auth_flow(_client_secrets_path(), finalize=_finalize_new_channel,
+                                  origin=origin, open_browser=body is None)
+    except ImportError as exc:
+        raise HTTPException(503, "Install the Google API dependencies on the Spielbot server.") from exc
+    except Exception as exc:
+        raise HTTPException(503, "Could not start Google sign-in. Check the Google client secrets "
+                                 "file in Settings → Channels.") from exc
+
+
+@api.get("/api/youtube/auth/callback")
+def yt_auth_callback(request: Request) -> Response:
+    return _channel_auth_callback(request, yt.complete_web_auth)
 
 
 @api.post("/api/youtube/auth/poll")
@@ -14228,7 +14294,7 @@ def x_accounts() -> dict:
                 entry["account_id"] = st.get("account_id", entry.get("account_id", ""))
                 entry["premium"] = bool(st.get("premium"))
                 dirty = True
-        out.append({**entry, "connected": bool(st.get("connected")),
+        out.append({**entry, "status": st["status"], "connected": bool(st.get("connected")),
                     "premium": bool(st.get("premium") or entry.get("premium")),
                     "error": st.get("error", "")})
     if dirty:
@@ -14272,24 +14338,28 @@ def _finalize_new_x_account(account_id: str, username: str) -> str:
 def x_auth_status(account: str = Query("")) -> dict:
     try:
         return xt.check_auth_status(*_x_client_creds(), account=account)
-    except Exception as e:
-        return {"connected": False, "account_name": "", "premium": False, "error": str(e)[:200]}
+    except Exception:
+        return {"status": "unverified", "connected": False, "account_name": "", "account_id": "",
+                "premium": False, "error": "Could not verify the account with X. Spielbot will retry."}
 
 
 @api.post("/api/x/auth/start")
-def x_auth_start() -> dict:
-    """Start the OAuth2 PKCE flow that connects a (new or re-connected) X account.
-
-    Also returns the authorize URL so the UI can offer it for an Incognito window
-    (a clean session dodges X's logged-in redirect loop); the local listener
-    catches the callback regardless of which browser finishes consent."""
+def x_auth_start(request: Request, body: ChannelAuthStartBody | None = None) -> dict:
+    origin = _channel_auth_origin(body, request)
     try:
         cid, secret = _x_client_creds()
-        msg = xt.start_auth_flow(cid, secret, finalize=_finalize_new_x_account)
-        return {"ok": not msg.startswith("Error"), "message": msg,
-                "authorize_url": xt.poll_auth_flow().get("authorize_url", "")}
-    except Exception as e:
-        raise HTTPException(503, str(e).splitlines()[0][:200])
+        return xt.start_auth_flow(cid, secret, finalize=_finalize_new_x_account,
+                                  origin=origin, open_browser=body is None)
+    except OSError as exc:
+        raise HTTPException(503, f"Could not open the local X callback on port {xt.REDIRECT_PORT}. "
+                                 "Close any other sign-in and try again.") from exc
+    except Exception as exc:
+        raise HTTPException(503, "Could not start X sign-in. Check the X application settings.") from exc
+
+
+@api.get("/api/x/auth/callback")
+def x_auth_callback(request: Request):
+    return _channel_auth_callback(request, xt.complete_web_auth)
 
 
 @api.post("/api/x/auth/poll")
@@ -18789,13 +18859,11 @@ _PUBLISH_MAX_ATTEMPTS = 3       # genuine upload retries before giving up
 
 
 def _youtube_channel_connected(channel: str) -> bool:
-    """Cheap (60s-cached) check used to gate scheduled releases and to tell a
-    dead token apart from a real upload failure. Never blocks publishing on a
-    flaky check — assume connected on error."""
+    """Defer scheduled releases and their retry count until channel access is verified."""
     try:
-        return bool(yt.check_auth_status(_client_secrets_path(), channel=channel).get("connected"))
+        return bool(_youtube_channel_status(channel, gapp.load_config()).get("connected"))
     except Exception:
-        return True
+        return False
 
 
 def _publish_sub_droppable(sub: dict, plat: str, cfg: dict, now: float) -> bool:

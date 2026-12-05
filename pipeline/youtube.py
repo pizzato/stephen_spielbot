@@ -1,7 +1,7 @@
 """YouTube Data API v3 integration for Stephen Spielbot.
 
 Handles:
-- OAuth2 authentication (InstalledAppFlow with local redirect server)
+- OAuth2 authentication with browser-based web or desktop callbacks
 - Fetching channel comment threads
 - LLM-based video-request evaluation
 - Video upload with thumbnail support
@@ -23,6 +23,9 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
+
+from pipeline.oauth_callback import OAuthCallback
 
 logger = logging.getLogger("video_gen")
 
@@ -30,7 +33,9 @@ logger = logging.getLogger("video_gen")
 # Keyed by channel key (issue #22) — each connected channel has its own token
 # and its own cached status entry {result, ts, path}.
 _auth_cache: dict[str, dict] = {}
-_AUTH_CACHE_TTL = 60.0  # seconds before re-checking with the API
+_AUTH_CACHE_TTL = 60.0  # retry failed checks in a minute
+_CONNECTED_CACHE_TTL = 600.0  # queue badges poll frequently; live identity checks cost quota
+_credentials_lock = threading.RLock()
 
 _CONFIG_DIR = Path.home() / ".config" / "video-generator"
 _TOKEN_PATH = _CONFIG_DIR / "youtube_token.json"
@@ -58,7 +63,7 @@ _quota_blocked_until = 0.0
 def _next_quota_reset() -> float:
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
-    now = datetime.now(ZoneInfo("US/Pacific"))
+    now = datetime.now(ZoneInfo("America/Los_Angeles"))
     reset = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
     return reset.timestamp()
 
@@ -79,6 +84,11 @@ def note_quota_error(exc: Exception | str) -> bool:
 
 def quota_blocked() -> bool:
     return time.time() < _quota_blocked_until
+
+
+def _channel_quota_message() -> str:
+    reset = time.strftime("%d %b %Y at %H:%M %Z", time.localtime(_quota_blocked_until))
+    return f"YouTube's daily quota is exhausted. Channel verification can resume on {reset} (midnight Pacific)."
 
 
 def _token_path(channel: str = "") -> Path:
@@ -130,198 +140,290 @@ def _google_imports():
 
 # ── Credentials management ────────────────────────────────────────────────────
 
-def _load_credentials(client_secrets_path: str, channel: str = "") -> Any | None:
-    """Return valid Credentials from saved token, refreshing if needed. Returns None if not authenticated."""
+def _save_credentials(channel: str, creds) -> None:
+    path = _token_path(channel)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _credentials_lock:
+        fd, tmp = tempfile.mkstemp(dir=path.parent)  # private (0600) from creation
+        try:
+            with os.fdopen(fd, "w") as fh:
+                fh.write(creds.to_json())
+            os.replace(tmp, path)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+
+
+def _remove_credentials(channel: str) -> None:
+    with _credentials_lock:
+        _token_path(channel).unlink(missing_ok=True)
+
+
+def _load_credentials(client_secrets_path: str, channel: str = "", *, raise_on_error=False) -> Any | None:
+    """Refresh saved credentials. Status checks distinguish provider failures from missing credentials."""
     Credentials, Request, _Flow, _build, _MFU = _google_imports()
     token_path = _token_path(channel)
-    if not token_path.exists():
-        return None
     try:
-        creds = Credentials.from_authorized_user_file(str(token_path), SCOPES)
-    except Exception as exc:
-        logger.warning("Failed to load YouTube token: %s", exc)
-        return None
-    if creds and creds.valid:
-        return creds
-    if creds and creds.expired and creds.refresh_token:
-        try:
-            creds.refresh(Request())
-            token_path.write_text(creds.to_json())
-            token_path.chmod(0o600)
+        with _credentials_lock:
+            version = token_path.stat()
+            try:
+                creds = Credentials.from_authorized_user_file(str(token_path), SCOPES)
+            except ValueError:  # malformed or incomplete token file
+                return None
+        if creds.valid:
             return creds
-        except Exception as exc:
-            logger.warning("Failed to refresh YouTube token: %s", exc)
-    return None
+        if not creds.refresh_token:
+            return None
+        creds.refresh(Request())
+        with _credentials_lock:
+            # A reconnect, disconnect or faster refresh may have completed
+            # while Google responded. Never restore the older credentials.
+            if os.path.samestat(version, token_path.stat()):
+                _save_credentials(channel, creds)
+                return creds
+            current = Credentials.from_authorized_user_file(str(token_path), SCOPES)
+            return current if current.valid else None
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        if raise_on_error:
+            raise
+        logger.warning("Failed to load or refresh YouTube token: %s", exc)
+        return None
 
 
 def _clear_auth_cache(channel: str = "") -> None:
-    _auth_cache.pop((channel or "").strip() or DEFAULT_CHANNEL_KEY, None)
+    # Replace the entry so a check started before this login/disconnect cannot
+    # repopulate it with an obsolete result.
+    _auth_cache[(channel or "").strip() or DEFAULT_CHANNEL_KEY] = {}
 
 
-def check_auth_status(client_secrets_path: str, force: bool = False, channel: str = "") -> dict:
-    """Return {connected, channel_name, channel_id, error} for one channel key.
+def check_auth_status(client_secrets_path: str, force: bool = False, channel: str = "",
+                      expected_channel_id: str = "") -> dict:
+    """Check channel access without treating a quota, timeout or outage as a lost login."""
+    def status(state, error="", name="", channel_id=""):
+        return {"status": state, "connected": state == "connected",
+                "channel_name": name, "channel_id": channel_id, "error": error}
 
-    Results are cached for _AUTH_CACHE_TTL seconds to avoid blocking the UI on
-    every tab visit.  Pass force=True (e.g. after connect/disconnect) to bypass.
-    """
     if not client_secrets_path or not Path(client_secrets_path).expanduser().exists():
-        return {
-            "connected": False, "channel_name": "", "channel_id": "",
-            "error": "client_secrets.json path not configured (see Settings → YouTube section)",
-        }
+        return status("unverified", "Set the client secrets file in Settings → Channels to check YouTube.")
     cache_key = (channel or "").strip() or DEFAULT_CHANNEL_KEY
+    expected_id = cache_key if cache_key.startswith("UC") else expected_channel_id
     now = time.time()
     cached = _auth_cache.get(cache_key)
-    if (not force
-            and cached is not None
-            and cached["path"] == client_secrets_path
-            and (now - cached["ts"]) < _AUTH_CACHE_TTL):
+    quota_at_start = quota_blocked()
+    if (not force and cached and cached["path"] == client_secrets_path
+            and cached["expected_id"] == expected_id
+            and cached["quota_blocked"] == quota_at_start
+            and now - cached["ts"] < cached["ttl"]):
         return cached["result"]
     # Wrap the ENTIRE check (credential load + possible token refresh + API call)
     # in a background thread with a hard timeout.  _load_credentials() calls
     # creds.refresh(Request()) which is a network call with no built-in timeout
     # and can block for 30+ seconds if the network is slow or stalled.
     def _full_check() -> dict:
-        if quota_blocked():
-            return {"connected": False, "channel_name": "", "channel_id": "",
-                    "error": "YouTube daily quota exhausted — retrying after the midnight-Pacific reset"}
-        creds = _load_credentials(client_secrets_path, channel)
+        creds = _load_credentials(client_secrets_path, channel, raise_on_error=True)
         if not creds:
-            return {
-                "connected": False, "channel_name": "", "channel_id": "",
-                "error": "Not authenticated — click Connect YouTube",
-            }
+            return status("disconnected", "No usable YouTube credentials. Connect this channel in Settings → Channels.")
+        if quota_blocked():
+            return status("unverified", _channel_quota_message())
         _Creds, _Req, _Flow, build, _MFU = _google_imports()
         yt = build("youtube", "v3", credentials=creds)
         resp = yt.channels().list(part="snippet", mine=True).execute()
         items = resp.get("items", [])
         if not items:
-            return {"connected": True, "channel_name": "(no channel found)", "channel_id": "", "error": ""}
+            return status("disconnected", "Google returned no YouTube channel for this login. Connect the account that owns the channel.")
         item = items[0]
-        return {
-            "connected": True,
-            "channel_name": item["snippet"]["title"],
-            "channel_id": item["id"],
-            "error": "",
-        }
+        if expected_id and item["id"] != expected_id:
+            return status("disconnected", "The saved login belongs to a different YouTube channel. Reconnect this channel.")
+        return status("connected", name=item["snippet"]["title"], channel_id=item["id"])
 
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     future = pool.submit(_full_check)
     try:
         result = future.result(timeout=5)
     except concurrent.futures.TimeoutError:
-        result = {"connected": False, "channel_name": "", "channel_id": "",
-                  "error": "Connection check timed out — check your network"}
+        result = status("unverified", "YouTube connection check timed out. Spielbot will retry.")
     except Exception as exc:
-        note_quota_error(exc)
-        result = {"connected": False, "channel_name": "", "channel_id": "", "error": str(exc)[:300]}
+        if note_quota_error(exc):
+            result = status("unverified", _channel_quota_message())
+        elif (getattr(getattr(exc, "resp", None), "status", None) == 401
+              or any(isinstance(arg, dict) and arg.get("error") == "invalid_grant" for arg in exc.args)):
+            result = status("disconnected", "Google rejected the saved credentials. Reconnect this channel.")
+        else:
+            result = status("unverified", "Could not verify the channel with YouTube. Spielbot will retry.")
     finally:
         pool.shutdown(wait=False)  # don't block — let any slow I/O finish in background
-    _auth_cache[cache_key] = {"result": result, "ts": now, "path": client_secrets_path}
+    if _auth_cache.get(cache_key) is cached and quota_blocked() == quota_at_start:
+        _auth_cache[cache_key] = {"result": result, "ts": now, "path": client_secrets_path, "expected_id": expected_id,
+                                  "quota_blocked": quota_at_start,
+                                  "ttl": _CONNECTED_CACHE_TTL if result["connected"] else _AUTH_CACHE_TTL}
     return result
 
 
 # ── OAuth2 flow ───────────────────────────────────────────────────────────────
 
-# How long the local redirect server waits for Google before giving up, so an
-# abandoned login (e.g. the window opened on another machine) doesn't leave the
-# flow stuck on "Waiting for Google…" forever. Mirrors the X flow's 300s.
 _AUTH_FLOW_TIMEOUT = 300.0
+_WEB_CALLBACK = "/api/youtube/auth/callback"
 
 
 class _AuthFlow:
     def __init__(self):
-        self.running = False
-        self.result: dict | None = None
+        self._lock = threading.Lock()
+        self._callback: OAuthCallback | None = None
+        self._authorize_url = ""
+        self._origin = ""
         self._thread: threading.Thread | None = None
+        self.result: dict | None = None
 
-    def start(self, client_secrets_path: str, finalize=None) -> str:
-        """Run the OAuth flow for a (possibly new) channel in a background thread.
+    def start(self, client_secrets_path: str, finalize=None, origin: str = "",
+              open_browser: bool = False) -> dict:
+        """Prepare the exact redirect for this browser before returning the Google link."""
+        with self._lock:
+            if self._callback:
+                return {"ok": False, "message": "A Google sign-in is already in progress."}
+            secrets = Path(client_secrets_path).expanduser()
+            if not client_secrets_path or not secrets.is_file():
+                return {"ok": False, "message": "Google client secrets file not found. Check Settings → Channels."}
 
-        After the Google login completes, the freshly-authorized channel is
-        identified via the API and ``finalize(channel_id, channel_name)`` — if
-        given — decides the channel KEY the token is stored under (the backend
-        uses it to record the channel in the config). The key defaults to the
-        YouTube channel ID, falling back to the legacy single-channel token.
-        """
-        if self.running:
-            return "Auth flow already in progress — check your browser."
-        secrets_path = str(Path(client_secrets_path).expanduser())
-        if not client_secrets_path or not Path(secrets_path).exists():
-            return "Error: client_secrets.json file not found at the configured path."
-        self.result = None
-        self.running = True
+            _, _, Flow, _, _ = _google_imports()
+            flow = Flow.from_client_secrets_file(str(secrets), SCOPES, autogenerate_code_verifier=True)
+            local_browser = not origin or urlsplit(origin).hostname in ("localhost", "127.0.0.1", "::1")
+            redirect_uri = origin + _WEB_CALLBACK
+            if flow.client_type == "installed" and not local_browser:
+                return {"ok": False, "message": (
+                    "For sign-in on this device, create a Google Web application OAuth client "
+                    f"with the authorized redirect URI {redirect_uri}. Download its JSON and "
+                    "select it under Settings → Channels → Google API.")}
+            web = flow.client_type == "web"
+            if web and redirect_uri not in flow.client_config.get("redirect_uris", []):
+                return {"ok": False, "message": (
+                    f"Add {redirect_uri} to the Google Web client's authorized redirect URIs, "
+                    "then download its updated JSON and select it under Settings → Channels → Google API.")}
+            if quota_blocked():
+                return {"ok": False, "message": _channel_quota_message() + " Connect again after the reset."}
 
-        def _run():
+            callback = OAuthCallback(path=_WEB_CALLBACK if web else "/",
+                                     local_port=None if web else 0, timeout=_AUTH_FLOW_TIMEOUT)
             try:
-                _Creds, _Req, InstalledAppFlow, build, _MFU = _google_imports()
-                flow = InstalledAppFlow.from_client_secrets_file(secrets_path, SCOPES)
-                started = time.monotonic()
-                try:
-                    creds = flow.run_local_server(
-                        port=0, open_browser=True, timeout_seconds=_AUTH_FLOW_TIMEOUT)
-                except Exception as exc:
-                    # On timeout the library fails with an unhelpful internal
-                    # error (no redirect ever arrived) — translate it.
-                    if time.monotonic() - started >= _AUTH_FLOW_TIMEOUT:
-                        raise RuntimeError(
-                            f"Timed out after {int(_AUTH_FLOW_TIMEOUT // 60)} minutes waiting "
-                            "for the Google login — click Connect channel to try again."
-                        ) from exc
-                    raise
-                channel_id, channel_name = "", ""
-                try:
-                    ytapi = build("youtube", "v3", credentials=creds)
-                    items = ytapi.channels().list(part="snippet", mine=True).execute().get("items", [])
-                    if items:
-                        channel_id = items[0]["id"]
-                        channel_name = items[0]["snippet"]["title"]
-                except Exception as exc:
-                    logger.warning("Could not resolve channel identity after auth: %s", exc)
-                key = channel_id
-                if finalize is not None:
-                    try:
-                        key = finalize(channel_id, channel_name) or key
-                    except Exception as exc:
-                        logger.warning("Channel finalize callback failed: %s", exc)
-                token_path = _token_path(key)
-                token_path.parent.mkdir(parents=True, exist_ok=True)
-                token_path.write_text(creds.to_json())
-                token_path.chmod(0o600)
-                _clear_auth_cache(key)
-                self.result = {"success": True, "error": "", "channel": key,
-                               "channel_id": channel_id, "channel_name": channel_name}
-            except Exception as exc:
-                self.result = {"success": False, "error": str(exc)[:300]}
-            finally:
-                self.running = False
+                flow.redirect_uri = redirect_uri if web else callback.local_uri
+                url, _ = flow.authorization_url(state=callback.state, prompt="select_account consent",
+                                                access_type="offline")
+                self._callback = callback
+                self._authorize_url = url
+                self._origin = origin
+                self.result = None
+                self._thread = threading.Thread(target=self._run, args=(flow, callback, finalize), daemon=True)
+                self._thread.start()
+            except Exception:
+                callback.close()
+                self._callback = None
+                self._authorize_url = ""
+                raise
 
-        self._thread = threading.Thread(target=_run, daemon=True)
-        self._thread.start()
-        return "Browser opened — complete the Google authorization in your browser."
+        # Older local clients call /start with no body and expect the desktop browser.
+        if open_browser and local_browser:
+            import webbrowser
+            webbrowser.open(url)
+        return {"ok": True, "message": "Continue to Google to connect your channel.",
+                "authorize_url": url, "origin": origin}
+
+    def _run(self, flow, callback: OAuthCallback, finalize):
+        try:
+            code = callback.wait()
+            if quota_blocked():
+                raise RuntimeError(_channel_quota_message() + " Connect again after the reset.")
+            try:
+                flow.fetch_token(code=code, timeout=30)
+                creds = flow.credentials
+            except Exception as exc:
+                # OAuth/token responses can carry credentials. Only return our own
+                # message from this boundary to the polling client.
+                raise RuntimeError("Google could not complete the token exchange. "
+                                   "Connect again and approve the requested permissions.") from exc
+            if not creds.refresh_token:
+                raise RuntimeError("Google did not grant offline access. Connect again and approve the permissions.")
+            if creds.granted_scopes and set(SCOPES).difference(creds.granted_scopes):
+                raise RuntimeError("Google did not grant all channel permissions. Connect again and approve them.")
+            _, _, _, build, _ = _google_imports()
+            try:
+                youtube = build("youtube", "v3", credentials=creds)
+                items = youtube.channels().list(part="snippet", mine=True).execute().get("items", [])
+            except Exception as exc:
+                if note_quota_error(exc):
+                    raise RuntimeError(_channel_quota_message() + " Connect again after the reset.") from exc
+                raise RuntimeError("YouTube could not verify the selected channel. Try connecting again.") from exc
+            if len(items) != 1 or not items[0].get("id"):
+                raise RuntimeError("Google did not return a unique YouTube channel. "
+                                   "Connect again and select the intended channel.")
+            channel_id = items[0]["id"]
+            channel_name = items[0]["snippet"]["title"]
+            with self._lock:
+                if self._callback is not callback:
+                    return
+                try:
+                    key = finalize(channel_id, channel_name) if finalize else channel_id
+                    if not key:
+                        raise ValueError("Missing channel key")
+                    _save_credentials(key, creds)
+                except Exception as exc:
+                    raise RuntimeError("Could not save the channel credentials or settings. "
+                                       "Check the server configuration directory and connect again.") from exc
+                _clear_auth_cache(key)
+            result = {"success": True, "error": "", "channel": key,
+                      "channel_id": channel_id, "channel_name": channel_name}
+        except Exception as exc:
+            result = {"success": False, "error": str(exc)[:300]}
+        finally:
+            callback.close()
+        with self._lock:
+            if self._callback is callback:
+                self.result = result
+                self._callback = None
+                self._authorize_url = ""
+
+    def poll(self) -> dict:
+        with self._lock:
+            callback = self._callback
+            return {"running": callback is not None, "result": self.result,
+                    "origin": self._origin if callback else "",
+                    "authorize_url": self._authorize_url if callback and not callback.received else ""}
+
+    def complete_web(self, state: str, code: str, error: str):
+        with self._lock:
+            if self._callback is None or self._callback.local_uri:
+                raise ValueError("No Google web sign-in is waiting. Start again in Settings → Channels.")
+            self._callback.receive(state, code, error)
 
     def disconnect(self, channel: str = ""):
-        token_path = _token_path(channel)
-        if token_path.exists():
-            token_path.unlink()
-        self.result = None
-        self.running = False
+        with self._lock:
+            if self._callback is not None:
+                self._callback.close()
+                self._callback = None
+                self._authorize_url = ""
+            self.result = None
+            _remove_credentials(channel)
+            _clear_auth_cache(channel)
 
 
 _auth_flow = _AuthFlow()
 
 
-def start_auth_flow(client_secrets_path: str, finalize=None) -> str:
-    return _auth_flow.start(client_secrets_path, finalize=finalize)
+def start_auth_flow(client_secrets_path: str, finalize=None, origin: str = "",
+                    open_browser: bool = False) -> dict:
+    return _auth_flow.start(client_secrets_path, finalize=finalize, origin=origin,
+                            open_browser=open_browser)
 
 
 def poll_auth_flow() -> dict:
-    return {"running": _auth_flow.running, "result": _auth_flow.result}
+    return _auth_flow.poll()
+
+
+def complete_web_auth(state: str, code: str, error: str):
+    _auth_flow.complete_web(state, code, error)
 
 
 def disconnect_youtube(channel: str = ""):
     _auth_flow.disconnect(channel)
-    _clear_auth_cache(channel)
 
 
 # ── Comment fetching ──────────────────────────────────────────────────────────
