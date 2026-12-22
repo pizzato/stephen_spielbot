@@ -7,7 +7,7 @@ soundfile==0.12.1
 omegaconf==2.3.1
 # Keep aligned with install_soulx.sh's runtime check and the tokenizer/Hub pins.
 # Transformers 5 requires a different dependency set and an SVC compatibility test.
-transformers==4.41.2
+transformers==5.25.0
 tokenizers==0.19.1
 accelerate==1.15.0
 huggingface-hub==0.36.2
